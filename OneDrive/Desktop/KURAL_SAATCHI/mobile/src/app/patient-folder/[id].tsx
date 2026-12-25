@@ -1,0 +1,354 @@
+import { useCallback, useState } from 'react';
+import {
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import {
+  dischargePatient,
+  getPatient,
+  totalDaysInIcu,
+  type Patient,
+} from '../../../lib/patientsStore';
+
+const COLORS = {
+  background: '#F6FAF9',
+  surface: '#FFFFFF',
+  teal: '#087F78',
+  tealDark: '#066A64',
+  text: '#173A3A',
+  muted: '#647C7C',
+  border: '#DDE9E7',
+  error: '#A93232',
+  errorBackground: '#FFF2F1',
+};
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+export default function PatientFolderScreen() {
+  const router = useRouter();
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const [patient, setPatient] = useState<Patient | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(true);
+  const [dischargeVisible, setDischargeVisible] = useState(false);
+  const [confirmVisible, setConfirmVisible] = useState(false);
+  const [dischargeDate, setDischargeDate] = useState(today());
+  const [dischargeStatus, setDischargeStatus] = useState('');
+  const [errorMessage, setErrorMessage] = useState('');
+
+  useFocusEffect(useCallback(() => {
+    const loaded = getPatient(Array.isArray(id) ? id[0] : id);
+    setPatient(loaded);
+  }, [id]));
+
+  if (!patient) {
+    return (
+      <SafeAreaView style={styles.safeArea} edges={['top']}>
+        <Stack.Screen options={{ title: 'Patient Folder', headerShown: false }} />
+        <View style={styles.notFound}>
+          <Text style={styles.notFoundText}>Patient folder not found.</Text>
+          <Pressable onPress={() => router.back()} style={styles.backButtonOnly}>
+            <Text style={styles.backButtonText}>Go back</Text>
+          </Pressable>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  const recovered = patient.status === 'recovered';
+
+  const openDischargeForm = () => {
+    setDischargeDate(today());
+    setDischargeStatus('');
+    setErrorMessage('');
+    setDischargeVisible(true);
+  };
+
+  const continueToConfirm = () => {
+    setErrorMessage('');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dischargeDate)) {
+      setErrorMessage('Discharge date must use YYYY-MM-DD.');
+      return;
+    }
+    if (!dischargeStatus.trim()) {
+      setErrorMessage('Current status at discharge is required.');
+      return;
+    }
+    setDischargeVisible(false);
+    setConfirmVisible(true);
+  };
+
+  const confirmDischarge = () => {
+    const updated = dischargePatient(patient.id, {
+      dischargeDate,
+      dischargeStatus,
+    });
+    setConfirmVisible(false);
+    if (updated) {
+      setPatient(updated);
+      router.back();
+    }
+  };
+
+  return (
+    <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <Stack.Screen options={{ title: 'Patient Folder', headerShown: false }} />
+      <ScrollView contentContainerStyle={styles.scrollContent}>
+        <View style={styles.content}>
+          <Pressable onPress={() => router.back()} accessibilityRole="button" style={styles.backButton}>
+            <Text style={styles.backText}>‹  Patients</Text>
+          </Pressable>
+
+          <View style={styles.headerCard}>
+            <View style={styles.headerIdentity}>
+              <Text style={styles.patientName}>{patient.name}</Text>
+              <Text style={styles.patientCode}>{patient.patientCode}</Text>
+            </View>
+            <View style={[styles.statusBadge, recovered && styles.recoveredBadge]}>
+              <Text style={[styles.statusText, recovered && styles.recoveredText]}>
+                {recovered ? 'Recovered' : 'Current'}
+              </Text>
+            </View>
+          </View>
+
+          {recovered ? (
+            <View style={styles.dischargeCard}>
+              <Text style={styles.dischargeLabel}>DISCHARGE SUMMARY</Text>
+              <Text style={styles.dischargeDate}>Discharged: {patient.dischargeDate}</Text>
+              <Text style={styles.dischargeStatusText}>{patient.dischargeStatus}</Text>
+              <Text style={styles.daysText}>{totalDaysInIcu(patient)} total days in ICU</Text>
+            </View>
+          ) : (
+            <View style={styles.stayCard}>
+              <Text style={styles.stayText}>Day {totalDaysInIcu(patient)} in ICU</Text>
+              <Text style={styles.bedText}>Bed {patient.bedNo}</Text>
+            </View>
+          )}
+
+          <View style={styles.sectionCard}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setDetailsOpen((open) => !open)}
+              style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Patient details</Text>
+              <Text style={styles.sectionChevron}>{detailsOpen ? '⌃' : '⌄'}</Text>
+            </Pressable>
+
+            {detailsOpen ? (
+              <View style={styles.detailsGrid}>
+                <Detail label="PATIENT ID" value={patient.patientCode} />
+                <Detail label="GENDER" value={patient.gender} />
+                <Detail label="AGE" value={`${patient.age} years`} />
+                <Detail label="HEIGHT" value={patient.heightCm ? `${patient.heightCm} cm` : '—'} />
+                <Detail label="WEIGHT" value={patient.weightKg ? `${patient.weightKg} kg` : '—'} />
+                <Detail label="PHONE" value={patient.phone} />
+                <Detail label="CARETAKER" value={patient.caretakerName} />
+                <Detail label="RELATION" value={patient.caretakerRelation || '—'} />
+                <Detail label="BED" value={patient.bedNo} />
+                <Detail label="ADMITTED" value={patient.admissionDate} />
+                <View style={styles.fullDetail}>
+                  <Text style={styles.detailLabel}>CURRENT PROBLEM</Text>
+                  <Text style={styles.detailValue}>{patient.currentProblem || '—'}</Text>
+                </View>
+                <View style={styles.fullDetail}>
+                  <Text style={styles.detailLabel}>HISTORY</Text>
+                  <Text style={styles.detailValue}>{patient.history || '—'}</Text>
+                </View>
+              </View>
+            ) : null}
+          </View>
+
+          <View style={styles.sectionCard}>
+            <Text style={styles.sectionTitle}>Reports</Text>
+            {patient.reports.length === 0 ? (
+              <View style={styles.reportsEmpty}>
+                <Text style={styles.reportEmptyText}>No reports yet. Record a counselling session to create one.</Text>
+              </View>
+            ) : (
+              <View style={styles.reportsList}>
+                {patient.reports.map((report, index) => (
+                  <View key={report.id} style={styles.reportCard}>
+                    <View style={styles.reportHeader}>
+                      <Text style={styles.reportTitle}>Report #{index + 1}</Text>
+                      <Text style={[styles.reportBadge, report.verified ? styles.verified : styles.unverified]}>
+                        {report.verified ? '🟢 VERIFIED' : '🔴 UNVERIFIED'}
+                      </Text>
+                    </View>
+                    <Text style={styles.reportTemplate}>{report.templateName}</Text>
+                    <Text style={styles.reportDate}>{report.date}</Text>
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+
+          {!recovered ? (
+            <>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {}}
+                style={({ pressed }) => [styles.recordButton, pressed && styles.pressed]}>
+                <Text style={styles.recordButtonText}>🎙 Recording coming soon</Text>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                onPress={openDischargeForm}
+                style={({ pressed }) => [styles.dischargeButton, pressed && styles.pressed]}>
+                <Text style={styles.dischargeButtonText}>Mark as recovered / Discharge</Text>
+              </Pressable>
+            </>
+          ) : null}
+        </View>
+      </ScrollView>
+
+      <Modal visible={dischargeVisible} animationType="slide" transparent={false} onRequestClose={() => setDischargeVisible(false)}>
+        <SafeAreaView style={styles.modalSafeArea}>
+          <View style={styles.modalContent}>
+            <Pressable onPress={() => setDischargeVisible(false)} style={styles.modalClose}>
+              <Text style={styles.modalCloseText}>Cancel</Text>
+            </Pressable>
+            <Text style={styles.modalTitle}>Discharge</Text>
+            <Text style={styles.modalSubtitle}>Record the recovery status before moving this patient to Recovered Patients.</Text>
+
+            {errorMessage ? <Text style={styles.modalError}>{errorMessage}</Text> : null}
+
+            <Text style={styles.fieldLabel}>Discharge date</Text>
+            <TextInput
+              value={dischargeDate}
+              onChangeText={setDischargeDate}
+              style={styles.textInput}
+              placeholder="YYYY-MM-DD"
+              placeholderTextColor={COLORS.muted}
+            />
+
+            <Text style={styles.fieldLabel}>Current status at discharge</Text>
+            <TextInput
+              value={dischargeStatus}
+              onChangeText={setDischargeStatus}
+              style={[styles.textInput, styles.multiline]}
+              placeholder="Describe the patient's condition at discharge"
+              placeholderTextColor={COLORS.muted}
+              multiline
+              textAlignVertical="top"
+            />
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={continueToConfirm}
+              style={({ pressed }) => [styles.modalContinue, pressed && styles.pressed]}>
+              <Text style={styles.modalContinueText}>Continue</Text>
+            </Pressable>
+          </View>
+        </SafeAreaView>
+      </Modal>
+
+      <Modal visible={confirmVisible} animationType="fade" transparent onRequestClose={() => setConfirmVisible(false)}>
+        <View style={styles.confirmBackdrop}>
+          <View style={styles.confirmCard}>
+            <Text style={styles.confirmTitle}>Move to Recovered Patients?</Text>
+            <Text style={styles.confirmText}>This moves the patient to Recovered Patients. Continue?</Text>
+            <View style={styles.confirmActions}>
+              <Pressable onPress={() => setConfirmVisible(false)} style={styles.confirmCancel}>
+                <Text style={styles.confirmCancelText}>Cancel</Text>
+              </Pressable>
+              <Pressable onPress={confirmDischarge} style={styles.confirmProceed}>
+                <Text style={styles.confirmProceedText}>Continue</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </SafeAreaView>
+  );
+}
+
+function Detail({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.detailItem}>
+      <Text style={styles.detailLabel}>{label}</Text>
+      <Text style={styles.detailValue}>{value}</Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  safeArea: { flex: 1, backgroundColor: COLORS.background },
+  scrollContent: { flexGrow: 1, padding: 22, paddingBottom: 36 },
+  content: { width: '100%', maxWidth: 520, alignSelf: 'center', gap: 14 },
+  backButton: { alignSelf: 'flex-start', minHeight: 48, justifyContent: 'center' },
+  backText: { color: COLORS.teal, fontSize: 15, fontWeight: '700' },
+  headerCard: { backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 18, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  headerIdentity: { flex: 1 },
+  patientName: { color: COLORS.text, fontSize: 23, fontWeight: '800' },
+  patientCode: { color: COLORS.teal, fontSize: 13, fontWeight: '800', marginTop: 4 },
+  statusBadge: { minHeight: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 11, backgroundColor: '#EAF5F3', paddingHorizontal: 11 },
+  recoveredBadge: { backgroundColor: '#EAF8EF' },
+  statusText: { color: COLORS.tealDark, fontSize: 12, fontWeight: '800' },
+  recoveredText: { color: '#176B46' },
+  stayCard: { backgroundColor: '#EAF5F3', borderRadius: 14, padding: 14, flexDirection: 'row', justifyContent: 'space-between' },
+  stayText: { color: COLORS.tealDark, fontSize: 15, fontWeight: '800' },
+  bedText: { color: COLORS.text, fontSize: 14, fontWeight: '700' },
+  dischargeCard: { backgroundColor: '#EDF8F1', borderRadius: 16, padding: 16 },
+  dischargeLabel: { color: '#176B46', fontSize: 10, fontWeight: '800', letterSpacing: 1.2 },
+  dischargeDate: { color: COLORS.text, fontSize: 15, fontWeight: '800', marginTop: 8 },
+  dischargeStatusText: { color: COLORS.muted, fontSize: 14, lineHeight: 21, marginTop: 6 },
+  daysText: { color: '#176B46', fontSize: 13, fontWeight: '800', marginTop: 8 },
+  sectionCard: { backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 16 },
+  sectionHeader: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  sectionTitle: { color: COLORS.text, fontSize: 18, fontWeight: '800' },
+  sectionChevron: { color: COLORS.teal, fontSize: 20, fontWeight: '800' },
+  detailsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingTop: 6 },
+  detailItem: { width: '48%', minHeight: 62, borderRadius: 12, backgroundColor: '#F7FAF9', padding: 10 },
+  fullDetail: { width: '100%', borderRadius: 12, backgroundColor: '#F7FAF9', padding: 12 },
+  detailLabel: { color: COLORS.muted, fontSize: 10, fontWeight: '800', letterSpacing: 0.8 },
+  detailValue: { color: COLORS.text, fontSize: 14, lineHeight: 20, fontWeight: '700', marginTop: 5 },
+  reportsEmpty: { minHeight: 130, alignItems: 'center', justifyContent: 'center', marginTop: 8, borderRadius: 14, backgroundColor: '#F7FAF9', padding: 18 },
+  reportEmptyText: { color: COLORS.muted, fontSize: 14, lineHeight: 21, textAlign: 'center' },
+  reportsList: { gap: 10, marginTop: 12 },
+  reportCard: { borderRadius: 14, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#F9FBFA', padding: 14 },
+  reportHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  reportTitle: { color: COLORS.text, fontSize: 15, fontWeight: '800' },
+  reportBadge: { fontSize: 10, fontWeight: '800' },
+  verified: { color: '#176B46' },
+  unverified: { color: COLORS.error },
+  reportTemplate: { color: COLORS.muted, fontSize: 13, marginTop: 8 },
+  reportDate: { color: COLORS.teal, fontSize: 12, fontWeight: '700', marginTop: 4 },
+  recordButton: { minHeight: 56, alignItems: 'center', justifyContent: 'center', borderRadius: 15, backgroundColor: COLORS.teal },
+  recordButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
+  dischargeButton: { minHeight: 52, alignItems: 'center', justifyContent: 'center', borderRadius: 14, borderWidth: 1, borderColor: COLORS.error, backgroundColor: COLORS.surface },
+  dischargeButtonText: { color: COLORS.error, fontSize: 15, fontWeight: '800' },
+  notFound: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 },
+  notFoundText: { color: COLORS.text, fontSize: 17, fontWeight: '800' },
+  backButtonOnly: { minHeight: 48, paddingHorizontal: 18, borderRadius: 12, backgroundColor: COLORS.teal, alignItems: 'center', justifyContent: 'center' },
+  backButtonText: { color: '#FFFFFF', fontWeight: '800' },
+  modalSafeArea: { flex: 1, backgroundColor: COLORS.surface },
+  modalContent: { flex: 1, width: '100%', maxWidth: 520, alignSelf: 'center', padding: 22, justifyContent: 'center' },
+  modalClose: { alignSelf: 'flex-end', minHeight: 48, justifyContent: 'center' },
+  modalCloseText: { color: COLORS.teal, fontSize: 15, fontWeight: '700' },
+  modalTitle: { color: COLORS.text, fontSize: 28, fontWeight: '800' },
+  modalSubtitle: { color: COLORS.muted, fontSize: 15, lineHeight: 22, marginTop: 8, marginBottom: 20 },
+  modalError: { color: COLORS.error, backgroundColor: COLORS.errorBackground, borderRadius: 12, padding: 12, marginBottom: 12 },
+  fieldLabel: { color: COLORS.text, fontSize: 14, fontWeight: '700', marginTop: 12, marginBottom: 7 },
+  textInput: { minHeight: 52, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, backgroundColor: '#FBFDFC', color: COLORS.text, paddingHorizontal: 14, fontSize: 15 },
+  multiline: { minHeight: 120, paddingTop: 14, paddingBottom: 14, textAlignVertical: 'top' },
+  modalContinue: { minHeight: 52, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: COLORS.teal, marginTop: 18 },
+  modalContinueText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+  confirmBackdrop: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(23,58,58,0.35)', padding: 22 },
+  confirmCard: { width: '100%', maxWidth: 420, backgroundColor: COLORS.surface, borderRadius: 18, padding: 20 },
+  confirmTitle: { color: COLORS.text, fontSize: 20, fontWeight: '800' },
+  confirmText: { color: COLORS.muted, fontSize: 15, lineHeight: 22, marginTop: 8 },
+  confirmActions: { flexDirection: 'row', gap: 10, marginTop: 18 },
+  confirmCancel: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 12, borderWidth: 1, borderColor: COLORS.border },
+  confirmCancelText: { color: COLORS.text, fontWeight: '800' },
+  confirmProceed: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: COLORS.teal },
+  confirmProceedText: { color: '#FFFFFF', fontWeight: '800' },
+  pressed: { opacity: 0.72 },
+});
