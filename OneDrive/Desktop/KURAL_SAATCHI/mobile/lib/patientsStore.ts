@@ -4,12 +4,15 @@ function databaseErrorMessage(error: unknown): Error {
   const candidate = error as { code?: string; message?: string; details?: string; hint?: string };
   const code = candidate?.code;
   const message = candidate?.message ?? (error instanceof Error ? error.message : 'Unknown database error');
+  const details = candidate?.details;
+
+  console.error('[Supabase patients error]', { code, message, details });
 
   if (code === 'PGRST205' || message.includes('Could not find the table') || message.includes('relation "patients"')) {
-    return new Error('The patients table is missing. Run supabase/patients.sql in the Supabase SQL Editor, then try again.');
+    return new Error('The patients table is missing. Run supabase/005_recording_pipeline.sql in the Supabase SQL Editor, then try again.');
   }
   if (code === '42501' || message.toLowerCase().includes('row-level security') || message.toLowerCase().includes('permission denied')) {
-    return new Error(`Supabase denied patient access (${code ?? 'permission error'}). In Supabase SQL Editor, rerun supabase/patients.sql to apply the authenticated grants and RLS policies. Confirm you are signed in, then retry. ${message}`);
+    return new Error(`Supabase denied patient access (${code ?? 'permission error'}). Confirm you are signed in and the patients RLS policies are applied, then retry. ${message}`);
   }
   if (code === '23505') {
     return new Error('A patient with this Patient ID already exists. Use a unique Patient ID.');
@@ -72,7 +75,7 @@ type PatientRow = {
   caretaker_pin_set: boolean;
   discharge_date: string | null;
   discharge_status: string;
-  reports: PatientReport[] | null;
+  reports?: PatientReport[] | null;
 };
 
 function mapPatient(row: PatientRow): Patient {
@@ -99,10 +102,13 @@ function mapPatient(row: PatientRow): Patient {
   };
 }
 
+const PATIENT_COLUMNS =
+  'id, patient_code, name, gender, age, height_cm, weight_kg, phone, caretaker_name, caretaker_relation, current_problem, history, admission_date, bed_no, status, caretaker_pin_set, discharge_date, discharge_status, created_at';
+
 export async function listPatients(status: PatientStatus): Promise<Patient[]> {
   const { data, error } = await supabase
     .from('patients')
-    .select('*')
+    .select(PATIENT_COLUMNS)
     .eq('status', status)
     .order(status === 'current' ? 'admission_date' : 'discharge_date', { ascending: false });
 
@@ -113,7 +119,7 @@ export async function listPatients(status: PatientStatus): Promise<Patient[]> {
 export async function getPatient(id: string): Promise<Patient | null> {
   const { data, error } = await supabase
     .from('patients')
-    .select('*')
+    .select(PATIENT_COLUMNS)
     .eq('id', id)
     .maybeSingle();
 
@@ -148,9 +154,8 @@ export async function createPatient(data: CreatePatientInput): Promise<Patient> 
       caretaker_pin_set: data.caretakerPinSet,
       discharge_date: null,
       discharge_status: '',
-      reports: [],
     })
-    .select('*')
+    .select(PATIENT_COLUMNS)
     .single();
 
   if (error) throw databaseErrorMessage(error);
@@ -169,7 +174,7 @@ export async function dischargePatient(
       discharge_status: data.dischargeStatus.trim(),
     })
     .eq('id', id)
-    .select('*')
+    .select(PATIENT_COLUMNS)
     .maybeSingle();
 
   if (error) throw databaseErrorMessage(error);

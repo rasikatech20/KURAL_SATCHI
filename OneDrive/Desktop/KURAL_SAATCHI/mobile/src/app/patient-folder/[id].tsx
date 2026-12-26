@@ -11,12 +11,14 @@ import {
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { transcribeRecording } from '../../../lib/api';
 import {
   dischargePatient,
   getPatient,
   totalDaysInIcu,
   type Patient,
 } from '../../../lib/patientsStore';
+import { listRecordings, type Recording } from '../../../lib/recordingsStore';
 
 const COLORS = {
   background: '#F6FAF9',
@@ -32,10 +34,31 @@ const COLORS = {
 
 const today = () => new Date().toISOString().slice(0, 10);
 
+function formatDuration(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatRecordingDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
 export default function PatientFolderScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [patient, setPatient] = useState<Patient | null>(null);
+  const [recordings, setRecordings] = useState<Recording[]>([]);
+  const [transcribingId, setTranscribingId] = useState<string | null>(null);
+  const [recordingError, setRecordingError] = useState('');
   const [detailsOpen, setDetailsOpen] = useState(true);
   const [dischargeVisible, setDischargeVisible] = useState(false);
   const [confirmVisible, setConfirmVisible] = useState(false);
@@ -48,6 +71,7 @@ export default function PatientFolderScreen() {
     const patientId = Array.isArray(id) ? id[0] : id;
     if (!patientId) {
       setPatient(null);
+      setRecordings([]);
       return () => { active = false; };
     }
     void getPatient(patientId)
@@ -58,6 +82,18 @@ export default function PatientFolderScreen() {
         if (active) {
           setPatient(null);
           setErrorMessage(error instanceof Error ? error.message : 'Unable to load patient.');
+        }
+      });
+    void listRecordings(patientId)
+      .then((loaded) => {
+        if (active) {
+          setRecordings(loaded);
+          setRecordingError('');
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setRecordingError(error instanceof Error ? error.message : 'Unable to load recordings.');
         }
       });
     return () => { active = false; };
@@ -114,6 +150,23 @@ export default function PatientFolderScreen() {
       setConfirmVisible(false);
       setErrorMessage(error instanceof Error ? error.message : 'Could not discharge this patient.');
     });
+  };
+
+  const handleTranscribeNow = async (recordingId: string) => {
+    if (transcribingId) return;
+    setTranscribingId(recordingId);
+    setRecordingError('');
+    try {
+      await transcribeRecording(recordingId);
+      setRecordings((current) =>
+        current.map((rec) => (rec.id === recordingId ? { ...rec, hasTranscript: true } : rec)),
+      );
+      router.push(`/transcript/${recordingId}` as never);
+    } catch (error) {
+      setRecordingError(error instanceof Error ? error.message : 'Transcription failed.');
+    } finally {
+      setTranscribingId(null);
+    }
   };
 
   return (
@@ -185,6 +238,51 @@ export default function PatientFolderScreen() {
           </View>
 
           <View style={styles.sectionCard}>
+            <Text style={styles.sectionTitle}>Recordings</Text>
+            {recordingError ? <Text style={styles.modalError}>{recordingError}</Text> : null}
+            {recordings.length === 0 ? (
+              <View style={styles.reportsEmpty}>
+                <Text style={styles.reportEmptyText}>No recordings yet.</Text>
+              </View>
+            ) : (
+              <View style={styles.reportsList}>
+                {recordings.map((rec) => {
+                  const isTranscribing = transcribingId === rec.id;
+                  return (
+                    <Pressable
+                      key={rec.id}
+                      accessibilityRole="button"
+                      disabled={isTranscribing}
+                      onPress={() => {
+                        if (rec.hasTranscript) {
+                          router.push(`/transcript/${rec.id}` as never);
+                        } else {
+                          void handleTranscribeNow(rec.id);
+                        }
+                      }}
+                      style={({ pressed }) => [styles.reportCard, pressed && styles.pressed]}>
+                      <View style={styles.reportHeader}>
+                        <Text style={styles.reportTitle}>{formatRecordingDate(rec.createdAt)}</Text>
+                        <Text style={[styles.reportBadge, rec.hasTranscript ? styles.verified : styles.unverified]}>
+                          {rec.hasTranscript ? 'Transcribed' : 'Not transcribed'}
+                        </Text>
+                      </View>
+                      <Text style={styles.reportTemplate}>Duration: {formatDuration(rec.durationSeconds)}</Text>
+                      <Text style={styles.reportDate}>
+                        {rec.hasTranscript
+                          ? 'Tap to open transcript'
+                          : isTranscribing
+                            ? 'Transcribing…'
+                            : 'Transcribe now'}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+          </View>
+
+          <View style={styles.sectionCard}>
             <Text style={styles.sectionTitle}>Reports</Text>
             {patient.reports.length === 0 ? (
               <View style={styles.reportsEmpty}>
@@ -212,9 +310,9 @@ export default function PatientFolderScreen() {
             <>
               <Pressable
                 accessibilityRole="button"
-                onPress={() => {}}
+                onPress={() => router.push(`/record/${patient.id}` as never)}
                 style={({ pressed }) => [styles.recordButton, pressed && styles.pressed]}>
-                <Text style={styles.recordButtonText}>🎙 Recording coming soon</Text>
+                <Text style={styles.recordButtonText}>Record session</Text>
               </Pressable>
 
               <Pressable
