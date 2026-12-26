@@ -35,14 +35,25 @@ export default function DashboardScreen() {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [reloadAttempt, setReloadAttempt] = useState(0);
-  const [currentPatientCount, setCurrentPatientCount] = useState(countPatients('current'));
-  const [recoveredPatientCount, setRecoveredPatientCount] = useState(countPatients('recovered'));
+  const [currentPatientCount, setCurrentPatientCount] = useState(0);
+  const [recoveredPatientCount, setRecoveredPatientCount] = useState(0);
 
   useFocusEffect(
     useCallback(() => {
       let active = true;
-      setCurrentPatientCount(countPatients('current'));
-      setRecoveredPatientCount(countPatients('recovered'));
+      void Promise.all([countPatients('current'), countPatients('recovered')])
+        .then(([currentCount, recoveredCount]) => {
+          if (active) {
+            setCurrentPatientCount(currentCount);
+            setRecoveredPatientCount(recoveredCount);
+          }
+        })
+        .catch(() => {
+          if (active) {
+            setCurrentPatientCount(0);
+            setRecoveredPatientCount(0);
+          }
+        });
       const userId = session?.user.id;
       if (!userId) return () => { active = false; };
 

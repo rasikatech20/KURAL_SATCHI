@@ -136,7 +136,7 @@ export default function NewPatientScreen() {
     setPinError('');
   };
 
-  const savePatient = () => {
+  const savePatient = async () => {
     const validationError = validateIntake();
     if (validationError) {
       setErrorMessage(validationError);
@@ -148,6 +148,7 @@ export default function NewPatientScreen() {
     }
 
     setIsSaving(true);
+    setErrorMessage('');
     const input: CreatePatientInput = {
       patientCode: patientCode.trim(),
       name: name.trim(),
@@ -165,11 +166,14 @@ export default function NewPatientScreen() {
       caretakerPinSet: true,
     };
 
-    const patient = createPatient(input);
-    setTimeout(() => {
-      setIsSaving(false);
+    try {
+      const patient = await createPatient(input);
       router.replace(`/patient-folder/${patient.id}` as never);
-    }, 180);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Could not save the patient.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (

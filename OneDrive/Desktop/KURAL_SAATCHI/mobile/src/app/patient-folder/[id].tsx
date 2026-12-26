@@ -44,8 +44,23 @@ export default function PatientFolderScreen() {
   const [errorMessage, setErrorMessage] = useState('');
 
   useFocusEffect(useCallback(() => {
-    const loaded = getPatient(Array.isArray(id) ? id[0] : id);
-    setPatient(loaded);
+    let active = true;
+    const patientId = Array.isArray(id) ? id[0] : id;
+    if (!patientId) {
+      setPatient(null);
+      return () => { active = false; };
+    }
+    void getPatient(patientId)
+      .then((loaded) => {
+        if (active) setPatient(loaded);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setPatient(null);
+          setErrorMessage(error instanceof Error ? error.message : 'Unable to load patient.');
+        }
+      });
+    return () => { active = false; };
   }, [id]));
 
   if (!patient) {
@@ -86,15 +101,19 @@ export default function PatientFolderScreen() {
   };
 
   const confirmDischarge = () => {
-    const updated = dischargePatient(patient.id, {
+    void dischargePatient(patient.id, {
       dischargeDate,
       dischargeStatus,
+    }).then((updated) => {
+      setConfirmVisible(false);
+      if (updated) {
+        setPatient(updated);
+        router.back();
+      }
+    }).catch((error: unknown) => {
+      setConfirmVisible(false);
+      setErrorMessage(error instanceof Error ? error.message : 'Could not discharge this patient.');
     });
-    setConfirmVisible(false);
-    if (updated) {
-      setPatient(updated);
-      router.back();
-    }
   };
 
   return (

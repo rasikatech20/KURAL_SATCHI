@@ -20,14 +20,26 @@ export default function RecoveredPatientsScreen() {
   const [query, setQuery] = useState('');
   const [patients, setPatients] = useState<Patient[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState('');
 
   useFocusEffect(useCallback(() => {
+    let active = true;
     setIsLoading(true);
-    const timeout = setTimeout(() => {
-      setPatients(listPatients('recovered'));
-      setIsLoading(false);
-    }, 120);
-    return () => clearTimeout(timeout);
+    setErrorMessage('');
+    void listPatients('recovered')
+      .then((loaded) => {
+        if (active) setPatients(loaded);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setPatients([]);
+          setErrorMessage(error instanceof Error ? error.message : 'Unable to load patients.');
+        }
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+    return () => { active = false; };
   }, []));
 
   const normalizedQuery = query.trim().toLowerCase();
@@ -61,6 +73,11 @@ export default function RecoveredPatientsScreen() {
 
           {isLoading ? (
             <View style={styles.loadingState}><ActivityIndicator color={COLORS.teal} /><Text style={styles.loadingText}>Loading patients…</Text></View>
+          ) : errorMessage ? (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyTitle}>Could not load patients.</Text>
+              <Text style={styles.emptyText}>{errorMessage}</Text>
+            </View>
           ) : filtered.length === 0 ? (
             <View style={styles.emptyState}>
               <Text style={styles.emptyIcon}>✓</Text>

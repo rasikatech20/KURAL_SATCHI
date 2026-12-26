@@ -1,3 +1,22 @@
+import { supabase } from './supabase';
+
+function databaseErrorMessage(error: unknown): Error {
+  const candidate = error as { code?: string; message?: string; details?: string; hint?: string };
+  const code = candidate?.code;
+  const message = candidate?.message ?? (error instanceof Error ? error.message : 'Unknown database error');
+
+  if (code === 'PGRST205' || message.includes('Could not find the table') || message.includes('relation "patients"')) {
+    return new Error('The patients table is missing. Run supabase/patients.sql in the Supabase SQL Editor, then try again.');
+  }
+  if (code === '42501' || message.toLowerCase().includes('row-level security') || message.toLowerCase().includes('permission denied')) {
+    return new Error(`Supabase denied patient access (${code ?? 'permission error'}). In Supabase SQL Editor, rerun supabase/patients.sql to apply the authenticated grants and RLS policies. Confirm you are signed in, then retry. ${message}`);
+  }
+  if (code === '23505') {
+    return new Error('A patient with this Patient ID already exists. Use a unique Patient ID.');
+  }
+  return new Error(message);
+}
+
 export type PatientStatus = 'current' | 'recovered';
 
 export type PatientReport = {
@@ -34,174 +53,127 @@ export type CreatePatientInput = Omit<
   'id' | 'status' | 'dischargeDate' | 'dischargeStatus' | 'reports'
 >;
 
-const patients: Patient[] = [
-  {
-    id: 'patient-1',
-    patientCode: 'ICU-2024-017',
-    name: 'Arun Kumar',
-    gender: 'Male',
-    age: 68,
-    heightCm: 172,
-    weightKg: 74,
-    phone: '9876543210',
-    caretakerName: 'Meena Kumar',
-    caretakerRelation: 'Wife',
-    currentProblem: 'Severe community-acquired pneumonia with type 2 respiratory failure.',
-    history: 'Type 2 diabetes, hypertension, former smoker.',
-    admissionDate: '2026-12-21',
-    bedNo: 'ICU-04',
-    status: 'current',
-    caretakerPinSet: true,
-    dischargeDate: null,
-    dischargeStatus: '',
-    reports: [],
-  },
-  {
-    id: 'patient-2',
-    patientCode: 'ICU-2024-018',
-    name: 'Lakshmi Iyer',
-    gender: 'Female',
-    age: 54,
-    heightCm: 158,
-    weightKg: 62,
-    phone: '9123456780',
-    caretakerName: 'Karthik Iyer',
-    caretakerRelation: 'Son',
-    currentProblem: 'Post-operative sepsis after emergency abdominal surgery.',
-    history: 'Hypothyroidism and recurrent urinary tract infections.',
-    admissionDate: '2026-12-22',
-    bedNo: 'ICU-07',
-    status: 'current',
-    caretakerPinSet: true,
-    dischargeDate: null,
-    dischargeStatus: '',
-    reports: [],
-  },
-  {
-    id: 'patient-3',
-    patientCode: 'ICU-2024-019',
-    name: 'Mohammed Rahman',
-    gender: 'Male',
-    age: 61,
-    heightCm: 168,
-    weightKg: 79,
-    phone: '9988776655',
-    caretakerName: 'Farah Rahman',
-    caretakerRelation: 'Daughter',
-    currentProblem: 'Decompensated heart failure with acute pulmonary oedema.',
-    history: 'Coronary artery disease and chronic kidney disease stage 3.',
-    admissionDate: '2026-12-23',
-    bedNo: 'ICU-02',
-    status: 'current',
-    caretakerPinSet: true,
-    dischargeDate: null,
-    dischargeStatus: '',
-    reports: [],
-  },
-  {
-    id: 'patient-4',
-    patientCode: 'ICU-2024-020',
-    name: 'Priya Natarajan',
-    gender: 'Female',
-    age: 43,
-    heightCm: 163,
-    weightKg: 57,
-    phone: '9444333222',
-    caretakerName: 'Suresh Natarajan',
-    caretakerRelation: 'Husband',
-    currentProblem: 'Acute exacerbation of asthma with hypercapnic respiratory failure.',
-    history: 'Persistent asthma and allergic rhinitis.',
-    admissionDate: '2026-12-24',
-    bedNo: 'ICU-09',
-    status: 'current',
-    caretakerPinSet: false,
-    dischargeDate: null,
-    dischargeStatus: '',
-    reports: [],
-  },
-  {
-    id: 'patient-5',
-    patientCode: 'ICU-2024-012',
-    name: 'Ramesh Vellore',
-    gender: 'Male',
-    age: 72,
-    heightCm: 170,
-    weightKg: 68,
-    phone: '9000012345',
-    caretakerName: 'Anitha Vellore',
-    caretakerRelation: 'Daughter',
-    currentProblem: 'Recovered from acute ischemic stroke after ICU monitoring.',
-    history: 'Atrial fibrillation and dyslipidaemia.',
-    admissionDate: '2026-12-10',
-    bedNo: 'ICU-12',
-    status: 'recovered',
-    caretakerPinSet: true,
-    dischargeDate: '2026-12-20',
-    dischargeStatus: 'Haemodynamically stable. Neurological deficit improved. Cleared for ward transfer.',
-    reports: [],
-  },
-  {
-    id: 'patient-6',
-    patientCode: 'ICU-2024-014',
-    name: 'Janaki Raman',
-    gender: 'Female',
-    age: 59,
-    heightCm: 160,
-    weightKg: 71,
-    phone: '9090909090',
-    caretakerName: 'Balu Raman',
-    caretakerRelation: 'Brother',
-    currentProblem: 'Recovered after metabolic encephalopathy and electrolyte correction.',
-    history: 'Alcohol-associated liver disease and hypertension.',
-    admissionDate: '2026-12-13',
-    bedNo: 'ICU-05',
-    status: 'recovered',
-    caretakerPinSet: true,
-    dischargeDate: '2026-12-22',
-    dischargeStatus: 'Alert and oriented. Electrolytes stable. Discharged with liver clinic follow-up.',
-    reports: [],
-  },
-];
+type PatientRow = {
+  id: string;
+  patient_code: string;
+  name: string;
+  gender: 'Male' | 'Female' | 'Other';
+  age: number;
+  height_cm: number;
+  weight_kg: number;
+  phone: string;
+  caretaker_name: string;
+  caretaker_relation: string;
+  current_problem: string;
+  history: string;
+  admission_date: string;
+  bed_no: string;
+  status: PatientStatus;
+  caretaker_pin_set: boolean;
+  discharge_date: string | null;
+  discharge_status: string;
+  reports: PatientReport[] | null;
+};
 
-export function listPatients(status: PatientStatus): Patient[] {
-  return patients
-    .filter((patient) => patient.status === status)
-    .slice()
-    .sort((a, b) => {
-      const dateA = status === 'current' ? a.admissionDate : a.dischargeDate ?? '';
-      const dateB = status === 'current' ? b.admissionDate : b.dischargeDate ?? '';
-      return dateB.localeCompare(dateA);
-    });
-}
-
-export function getPatient(id: string): Patient | null {
-  return patients.find((patient) => patient.id === id) ?? null;
-}
-
-export function createPatient(data: CreatePatientInput): Patient {
-  const newPatient: Patient = {
-    ...data,
-    id: `patient-${Date.now()}`,
-    status: 'current',
-    dischargeDate: null,
-    dischargeStatus: '',
-    reports: [],
+function mapPatient(row: PatientRow): Patient {
+  return {
+    id: row.id,
+    patientCode: row.patient_code,
+    name: row.name,
+    gender: row.gender,
+    age: row.age,
+    heightCm: Number(row.height_cm ?? 0),
+    weightKg: Number(row.weight_kg ?? 0),
+    phone: row.phone ?? '',
+    caretakerName: row.caretaker_name ?? '',
+    caretakerRelation: row.caretaker_relation ?? '',
+    currentProblem: row.current_problem ?? '',
+    history: row.history ?? '',
+    admissionDate: row.admission_date,
+    bedNo: row.bed_no ?? '',
+    status: row.status,
+    caretakerPinSet: row.caretaker_pin_set ?? false,
+    dischargeDate: row.discharge_date,
+    dischargeStatus: row.discharge_status ?? '',
+    reports: Array.isArray(row.reports) ? row.reports : [],
   };
-  patients.unshift(newPatient);
-  return newPatient;
 }
 
-export function dischargePatient(
+export async function listPatients(status: PatientStatus): Promise<Patient[]> {
+  const { data, error } = await supabase
+    .from('patients')
+    .select('*')
+    .eq('status', status)
+    .order(status === 'current' ? 'admission_date' : 'discharge_date', { ascending: false });
+
+  if (error) throw databaseErrorMessage(error);
+  return (data ?? []).map((row) => mapPatient(row as PatientRow));
+}
+
+export async function getPatient(id: string): Promise<Patient | null> {
+  const { data, error } = await supabase
+    .from('patients')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (error) throw databaseErrorMessage(error);
+  return data ? mapPatient(data as PatientRow) : null;
+}
+
+export async function createPatient(data: CreatePatientInput): Promise<Patient> {
+  const { data: authData, error: authError } = await supabase.auth.getUser();
+  if (authError) throw authError;
+  const doctorId = authData.user?.id;
+  if (!doctorId) throw new Error('You must be signed in to create a patient.');
+
+  const { data: row, error } = await supabase
+    .from('patients')
+    .insert({
+      doctor_id: doctorId,
+      patient_code: data.patientCode,
+      name: data.name,
+      gender: data.gender,
+      age: data.age,
+      height_cm: data.heightCm,
+      weight_kg: data.weightKg,
+      phone: data.phone,
+      caretaker_name: data.caretakerName,
+      caretaker_relation: data.caretakerRelation,
+      current_problem: data.currentProblem,
+      history: data.history,
+      admission_date: data.admissionDate,
+      bed_no: data.bedNo,
+      status: 'current',
+      caretaker_pin_set: data.caretakerPinSet,
+      discharge_date: null,
+      discharge_status: '',
+      reports: [],
+    })
+    .select('*')
+    .single();
+
+  if (error) throw databaseErrorMessage(error);
+  return mapPatient(row as PatientRow);
+}
+
+export async function dischargePatient(
   id: string,
   data: { dischargeDate: string; dischargeStatus: string },
-): Patient | null {
-  const patient = patients.find((item) => item.id === id);
-  if (!patient) return null;
+): Promise<Patient | null> {
+  const { data: row, error } = await supabase
+    .from('patients')
+    .update({
+      status: 'recovered',
+      discharge_date: data.dischargeDate,
+      discharge_status: data.dischargeStatus.trim(),
+    })
+    .eq('id', id)
+    .select('*')
+    .maybeSingle();
 
-  patient.status = 'recovered';
-  patient.dischargeDate = data.dischargeDate;
-  patient.dischargeStatus = data.dischargeStatus.trim();
-  return patient;
+  if (error) throw databaseErrorMessage(error);
+  return row ? mapPatient(row as PatientRow) : null;
 }
 
 export function totalDaysInIcu(patient: Patient): number {
@@ -214,6 +186,12 @@ export function totalDaysInIcu(patient: Patient): number {
   return Math.max(1, diff + 1);
 }
 
-export function countPatients(status: PatientStatus): number {
-  return patients.filter((patient) => patient.status === status).length;
+export async function countPatients(status: PatientStatus): Promise<number> {
+  const { count, error } = await supabase
+    .from('patients')
+    .select('id', { count: 'exact', head: true })
+    .eq('status', status);
+
+  if (error) throw databaseErrorMessage(error);
+  return count ?? 0;
 }

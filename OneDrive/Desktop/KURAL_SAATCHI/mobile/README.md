@@ -17,7 +17,7 @@ After signup, the doctor dashboard shows name, hospital, specialization, and pro
 
 ## Phase 2 patient workflow
 
-Patient data is currently sample data held in memory by `lib/patientsStore.ts`. The app provides current-patient and recovered-patient lists, patient folders, a new-patient intake form, a four-digit caretaker PIN setup, and discharge status. Recording, report creation, PIN storage, and backend persistence are not implemented in this phase; patient data must later be replaced through the store functions without changing the screens.
+Patient records are stored in the Supabase `public.patients` table and scoped to the signed-in doctor through `doctor_id` and RLS policies. The app provides current-patient and recovered-patient lists, patient folders, a new-patient intake form, a four-digit caretaker PIN setup, and discharge status. Run `supabase/patients.sql` in the Supabase SQL Editor before using the patient workflow. Recording and report persistence require separate implementation in a later phase.
 
 Enable RLS on `public.doctors` and allow authenticated users to select and update only their own row (with policy conditions equivalent to `auth.uid() = id`). The app reads and updates `full_name`, `hospital`, `specialization`, and `avatar_url` for the currently authenticated user. Add the avatar column if needed:
 
