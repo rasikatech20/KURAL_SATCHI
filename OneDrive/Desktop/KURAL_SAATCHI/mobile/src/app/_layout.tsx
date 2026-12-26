@@ -32,6 +32,7 @@ function RootNavigator() {
           <Stack.Screen name="recovered-patients" />
           <Stack.Screen name="new-patient" />
           <Stack.Screen name="patient-folder/[id]" />
+          <Stack.Screen name="template-preview/[id]" />
           <Stack.Screen name="dashboard" />
         </Stack.Protected>
         <Stack.Protected guard={!session}>

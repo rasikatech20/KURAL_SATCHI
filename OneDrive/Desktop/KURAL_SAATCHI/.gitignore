@@ -1,0 +1,20 @@
+# Secret keys (any folder)
+.env
+.env.*
+!.env.example
+
+# Python (backend)
+.venv/
+__pycache__/
+*.pyc
+
+# Node / Expo (mobile)
+node_modules/
+.expo/
+dist/
+web-build/
+
+# Editors / OS
+.vscode/
+.DS_Store
+Thumbs.db
