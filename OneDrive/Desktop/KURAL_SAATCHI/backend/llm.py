@@ -292,7 +292,7 @@ def assign_roles_by_content(segments: list[dict[str, Any]]) -> dict[str, Any]:
         + transcript_lines
     )
 
-    raw_text = _generate_json_with_retry(prompt, ContentRoleResponse)
+    raw_text = _generate_json_with_retry(prompt, ContentRoleResponse) #sends prompt to gemini and gets response
     parsed = json.loads(raw_text)
     raw_role_by_id: dict[str, RoleType] = {}
     for item in parsed.get("roles", []):
@@ -311,7 +311,7 @@ def assign_roles_by_content(segments: list[dict[str, Any]]) -> dict[str, Any]:
 
 def detect_and_assign_roles(segments: list[dict[str, Any]]) -> dict[str, Any]:
     """Use content-based roles for 1 voice; voice-based + content cross-check for 2+ voices."""
-    ordered_speakers = _speaker_order(segments)
+    ordered_speakers = _speaker_order(segments) #we have unique speakers in order of their appearance
     if len(ordered_speakers) <= 1:
         return assign_roles_by_content(segments)
 
@@ -322,7 +322,7 @@ def detect_and_assign_roles(segments: list[dict[str, Any]]) -> dict[str, Any]:
     # Cross-check: did voice-based detection collapse to 1 role, or label a question-asker as doctor?
     line_roles = [types_map.get(str(seg.get("speaker", 0)), "other") for seg in segments]
     unique_line_roles = set(line_roles)
-
+#DOUBT VERIFYING - when my gemini labels them as doctor ,but in transcript of doctor ,there are more questions
     doctor_mostly_questions = False
     for spk in ordered_speakers:
         if types_map.get(str(spk)) == "doctor":

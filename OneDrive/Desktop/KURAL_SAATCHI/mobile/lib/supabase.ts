@@ -1,5 +1,5 @@
 import 'react-native-url-polyfill/auto';
-
+//CONNECTING FRONTEND WITH SUPABASE
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
 import { AppState, Platform } from 'react-native';
