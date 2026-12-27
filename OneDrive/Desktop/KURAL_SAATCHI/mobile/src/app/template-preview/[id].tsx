@@ -1,13 +1,25 @@
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { useAuth } from '../../contexts/auth-context';
 import {
   addFavourite,
+  customiseTemplate,
   getTemplate,
-  listMyFavourites,
+  listFavourites,
+  publishTemplate,
   removeFavourite,
+  setArchived,
   type Template,
 } from '../../../lib/templatesStore';
 
@@ -15,7 +27,6 @@ const COLORS = {
   background: '#F6FAF9',
   surface: '#FFFFFF',
   teal: '#087F78',
-  tealDark: '#066A64',
   text: '#173A3A',
   muted: '#647C7C',
   border: '#DDE9E7',
@@ -25,6 +36,9 @@ const COLORS = {
 
 export default function TemplatePreviewScreen() {
   const router = useRouter();
+  const { session } = useAuth();
+  const currentDoctorId = session?.user?.id ?? null;
+
   const { id } = useLocalSearchParams<{ id: string }>();
   const templateId = Array.isArray(id) ? id[0] : id;
 
@@ -33,6 +47,10 @@ export default function TemplatePreviewScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const [isBusy, setIsBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+
+  // Publish confirmation modal
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [noPatientInfoChecked, setNoPatientInfoChecked] = useState(false);
 
   const load = useCallback(async () => {
     if (!templateId) {
@@ -46,7 +64,7 @@ export default function TemplatePreviewScreen() {
     try {
       const [loadedTemplate, favs] = await Promise.all([
         getTemplate(templateId),
-        listMyFavourites(),
+        listFavourites(),
       ]);
       setTemplate(loadedTemplate);
       setIsFavourite(favs.some((fav) => fav.templateId === templateId));
@@ -81,6 +99,64 @@ export default function TemplatePreviewScreen() {
     }
   };
 
+  const handleCustomise = async () => {
+    if (!template || isBusy) return;
+    setIsBusy(true);
+    setErrorMessage('');
+    try {
+      const { id: targetId } = await customiseTemplate(template);
+      router.push(`/template-editor/${targetId}` as never);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Could not customise template.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handlePublish = async () => {
+    if (!template || isBusy || !noPatientInfoChecked) return;
+    setIsBusy(true);
+    setErrorMessage('');
+    try {
+      const updated = await publishTemplate(template.id);
+      setTemplate(updated);
+      setPublishOpen(false);
+    } catch (error) {
+      setPublishOpen(false);
+      setErrorMessage(error instanceof Error ? error.message : 'Could not publish template.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleToggleArchive = async () => {
+    if (!template || isBusy) return;
+    setIsBusy(true);
+    setErrorMessage('');
+    try {
+      const updated = await setArchived(template.id, !template.isArchived);
+      setTemplate(updated);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Could not update archive status.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const isMine = Boolean(template && template.createdBy === currentDoctorId);
+  const isMyDraft = Boolean(template && isMine && !template.isPublished && !template.isBuiltin);
+  const isMyPublished = Boolean(template && isMine && template.isPublished && !template.isBuiltin);
+
+  const authorText = !template
+    ? ''
+    : template.isBuiltin
+      ? 'Built-in'
+      : isMine
+        ? 'by you'
+        : template.authorName
+          ? `by ${template.authorName}`
+          : 'Published';
+
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <Stack.Screen options={{ title: 'Template Preview', headerShown: false }} />
@@ -95,16 +171,9 @@ export default function TemplatePreviewScreen() {
             {errorMessage ? 'Could not load template.' : 'Template not found.'}
           </Text>
           {errorMessage ? <Text style={styles.notFoundText}>{errorMessage}</Text> : null}
-          <View style={styles.notFoundActions}>
-            {errorMessage ? (
-              <Pressable onPress={() => void load()} style={styles.retryButton}>
-                <Text style={styles.retryText}>Try again</Text>
-              </Pressable>
-            ) : null}
-            <Pressable onPress={() => router.back()} style={styles.backButtonOnly}>
-              <Text style={styles.backButtonText}>Go back</Text>
-            </Pressable>
-          </View>
+          <Pressable onPress={() => router.back()} style={styles.primaryButton}>
+            <Text style={styles.primaryButtonText}>Go back</Text>
+          </Pressable>
         </View>
       ) : (
         <ScrollView contentContainerStyle={styles.scrollContent}>
@@ -116,147 +185,272 @@ export default function TemplatePreviewScreen() {
               <Text style={styles.backText}>{'\u2190'} Back</Text>
             </Pressable>
 
+            {errorMessage ? <Text style={styles.errorBanner}>{errorMessage}</Text> : null}
+
             <View style={styles.headerCard}>
-              <Text style={styles.eyebrow}>TEMPLATE PREVIEW</Text>
+              <Text style={styles.eyebrow}>{template.category.toUpperCase()}</Text>
               <Text style={styles.title}>{template.name}</Text>
               {template.description ? (
                 <Text style={styles.description}>{template.description}</Text>
               ) : null}
-              <Text style={styles.meta}>
-                {template.fields.length} {template.fields.length === 1 ? 'section' : 'sections'}
+              <Text style={styles.metaText}>
+                {authorText} • Used {template.usageCount} {template.usageCount === 1 ? 'time' : 'times'}
               </Text>
             </View>
 
-            {errorMessage ? <Text style={styles.inlineError}>{errorMessage}</Text> : null}
+            <View style={styles.actionsGrid}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={isBusy}
+                onPress={() => void toggleFavourite()}
+                style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}>
+                <Text style={styles.secondaryButtonText}>
+                  {isFavourite ? '⭐ Favourited' : '☆ Add to favourites'}
+                </Text>
+              </Pressable>
 
-            <Pressable
-              accessibilityRole="button"
-              disabled={isBusy}
-              onPress={() => void toggleFavourite()}
-              style={({ pressed }) => [
-                styles.favButton,
-                isFavourite ? styles.favButtonActive : styles.favButtonInactive,
-                pressed && styles.pressed,
-                isBusy && styles.disabled,
-              ]}>
-              <Text style={[styles.favHeart, isFavourite ? styles.favHeartActive : styles.favHeartInactive]}>
-                {isFavourite ? '\u2665' : '\u2661'}
-              </Text>
-              <Text style={[styles.favButtonText, isFavourite ? styles.favButtonTextActive : styles.favButtonTextInactive]}>
-                {isFavourite ? 'Remove from Favourites' : 'Add to Favourites'}
-              </Text>
-            </Pressable>
+              {isMyDraft ? (
+                <>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={isBusy}
+                    onPress={() => router.push(`/template-editor/${template.id}` as never)}
+                    style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
+                    <Text style={styles.primaryButtonText}>✏️ Edit</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={isBusy}
+                    onPress={() => {
+                      setNoPatientInfoChecked(false);
+                      setPublishOpen(true);
+                    }}
+                    style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}>
+                    <Text style={styles.secondaryButtonText}>Publish</Text>
+                  </Pressable>
+                </>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isBusy}
+                  onPress={() => void handleCustomise()}
+                  style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
+                  <Text style={styles.primaryButtonText}>✏️ Customise</Text>
+                </Pressable>
+              )}
+            </View>
 
-            <View style={styles.sectionsList}>
-              {template.fields.map((field, index) => (
-                <View key={`${field.heading}-${index}`} style={styles.sectionCard}>
-                  <Text style={styles.sectionHeading}>{field.heading}</Text>
-                  {field.hint ? <Text style={styles.sectionHint}>{field.hint}</Text> : null}
-                </View>
-              ))}
+            {isMyPublished ? (
+              <View style={styles.lockedBanner}>
+                <Text style={styles.lockedText}>
+                  🔒 Published, locked. Copy it to make changes.
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isBusy}
+                  onPress={() => void handleToggleArchive()}
+                  style={({ pressed }) => [styles.archiveBtn, pressed && styles.pressed]}>
+                  <Text style={styles.archiveBtnText}>
+                    {template.isArchived ? 'Unarchive' : 'Archive'}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
 
-              <View style={[styles.sectionCard, styles.caretakerCard]}>
-                <Text style={styles.sectionHeading}>Queries from caretaker</Text>
-                <Text style={styles.caretakerNote}>Added automatically to every report.</Text>
+            <View style={styles.sectionCard}>
+              <Text style={styles.sectionTitle}>Headings ({template.fields.length})</Text>
+              <View style={styles.fieldsList}>
+                {template.fields.map((field, idx) => (
+                  <View key={`${field.heading}-${idx}`} style={styles.fieldCard}>
+                    <Text style={styles.fieldHeading}>{field.heading}</Text>
+                    {field.hint ? <Text style={styles.fieldHint}>{field.hint}</Text> : null}
+                  </View>
+                ))}
               </View>
             </View>
           </View>
         </ScrollView>
       )}
+
+      <Modal visible={publishOpen} animationType="fade" transparent onRequestClose={() => setPublishOpen(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Publish template?</Text>
+            <Text style={styles.modalText}>
+              Publishing makes this template visible to all doctors. It can&apos;t be edited afterwards (you can copy or archive it).
+            </Text>
+
+            <Pressable
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: noPatientInfoChecked }}
+              onPress={() => setNoPatientInfoChecked((v) => !v)}
+              style={styles.checkboxRow}>
+              <View style={[styles.checkbox, noPatientInfoChecked && styles.checkboxChecked]}>
+                {noPatientInfoChecked ? <Text style={styles.checkmark}>✓</Text> : null}
+              </View>
+              <Text style={styles.checkboxLabel}>
+                This template contains no patient names or details.
+              </Text>
+            </Pressable>
+
+            <View style={styles.modalActions}>
+              <Pressable onPress={() => setPublishOpen(false)} style={styles.modalCancel}>
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                disabled={!noPatientInfoChecked || isBusy}
+                onPress={() => void handlePublish()}
+                style={[
+                  styles.modalPublish,
+                  (!noPatientInfoChecked || isBusy) && styles.disabled,
+                ]}>
+                <Text style={styles.modalPublishText}>Publish</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: COLORS.background },
-  scrollContent: { flexGrow: 1, padding: 22, paddingBottom: 36 },
+  scrollContent: { flexGrow: 1, padding: 20, paddingBottom: 40 },
   content: { width: '100%', maxWidth: 520, alignSelf: 'center', gap: 14 },
-  backButton: { alignSelf: 'flex-start', minHeight: 40, justifyContent: 'center' },
+  backButton: { alignSelf: 'flex-start', minHeight: 48, justifyContent: 'center' },
   backText: { color: COLORS.teal, fontSize: 15, fontWeight: '700' },
+  errorBanner: {
+    color: COLORS.error,
+    backgroundColor: COLORS.errorBackground,
+    borderRadius: 12,
+    padding: 12,
+    fontSize: 13,
+  },
   headerCard: {
     backgroundColor: COLORS.surface,
     borderWidth: 1,
     borderColor: COLORS.border,
     borderRadius: 18,
     padding: 18,
-    gap: 8,
+    gap: 6,
   },
   eyebrow: { color: COLORS.teal, fontSize: 11, fontWeight: '800', letterSpacing: 1.4 },
-  title: { color: COLORS.text, fontSize: 26, fontWeight: '800', lineHeight: 32 },
-  description: { color: COLORS.muted, fontSize: 15, lineHeight: 22 },
-  meta: { color: COLORS.teal, fontSize: 12, fontWeight: '800', marginTop: 2 },
-  favButton: {
+  title: { color: COLORS.text, fontSize: 24, fontWeight: '800' },
+  description: { color: COLORS.muted, fontSize: 14, lineHeight: 20 },
+  metaText: { color: COLORS.muted, fontSize: 12, fontWeight: '700', marginTop: 4 },
+  actionsGrid: { gap: 10 },
+  primaryButton: {
     minHeight: 52,
     borderRadius: 14,
-    paddingHorizontal: 18,
-    flexDirection: 'row',
+    backgroundColor: COLORS.teal,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    paddingHorizontal: 18,
+  },
+  primaryButtonText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+  secondaryButton: {
+    minHeight: 50,
+    borderRadius: 14,
     borderWidth: 1,
-  },
-  favButtonInactive: {
-    backgroundColor: COLORS.teal,
     borderColor: COLORS.teal,
+    backgroundColor: COLORS.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 18,
   },
-  favButtonActive: {
-    backgroundColor: '#FDF2F4',
-    borderColor: '#EBC5CC',
+  secondaryButtonText: { color: COLORS.teal, fontSize: 15, fontWeight: '800' },
+  lockedBanner: {
+    backgroundColor: '#EEF2F1',
+    borderRadius: 14,
+    padding: 14,
+    gap: 10,
   },
-  favHeart: { fontSize: 20, lineHeight: 22 },
-  favHeartInactive: { color: '#FFFFFF' },
-  favHeartActive: { color: '#D45A6A' },
-  favButtonText: { fontSize: 15, fontWeight: '800' },
-  favButtonTextInactive: { color: '#FFFFFF' },
-  favButtonTextActive: { color: '#A93245' },
-  sectionsList: { gap: 10 },
+  lockedText: { color: COLORS.text, fontSize: 13, fontWeight: '700' },
+  archiveBtn: {
+    alignSelf: 'flex-start',
+    minHeight: 48,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.teal,
+    backgroundColor: COLORS.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  archiveBtnText: { color: COLORS.teal, fontSize: 13, fontWeight: '800' },
   sectionCard: {
     backgroundColor: COLORS.surface,
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 16,
+    borderRadius: 18,
     padding: 16,
-    gap: 6,
+    gap: 10,
   },
-  sectionHeading: { color: COLORS.text, fontSize: 16, fontWeight: '800', lineHeight: 22 },
-  sectionHint: { color: COLORS.muted, fontSize: 14, lineHeight: 20 },
-  caretakerCard: {
-    backgroundColor: '#EAF5F3',
-    borderColor: '#CBE0DC',
-  },
-  caretakerNote: { color: COLORS.muted, fontSize: 14, lineHeight: 20 },
-  inlineError: {
-    color: COLORS.error,
-    backgroundColor: COLORS.errorBackground,
+  sectionTitle: { color: COLORS.text, fontSize: 17, fontWeight: '800' },
+  fieldsList: { gap: 10 },
+  fieldCard: {
     borderRadius: 12,
+    backgroundColor: '#F7FAF9',
     padding: 12,
-    fontSize: 13,
-    lineHeight: 18,
+    gap: 4,
   },
-  centerState: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 10 },
+  fieldHeading: { color: COLORS.text, fontSize: 15, fontWeight: '800' },
+  fieldHint: { color: COLORS.muted, fontSize: 13, lineHeight: 19 },
+  centerState: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 },
   loadingText: { color: COLORS.muted, fontSize: 14 },
-  notFoundTitle: { color: COLORS.text, fontSize: 17, fontWeight: '800', textAlign: 'center' },
-  notFoundText: { color: COLORS.muted, fontSize: 14, lineHeight: 20, textAlign: 'center' },
-  notFoundActions: { flexDirection: 'row', gap: 10, marginTop: 6 },
-  retryButton: {
-    minHeight: 44,
-    paddingHorizontal: 18,
-    borderRadius: 12,
-    borderWidth: 1,
+  notFoundTitle: { color: COLORS.text, fontSize: 18, fontWeight: '800' },
+  notFoundText: { color: COLORS.muted, fontSize: 14, textAlign: 'center' },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(23,58,58,0.4)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 22,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 420,
+    backgroundColor: COLORS.surface,
+    borderRadius: 18,
+    padding: 22,
+    gap: 14,
+  },
+  modalTitle: { color: COLORS.text, fontSize: 20, fontWeight: '800' },
+  modalText: { color: COLORS.muted, fontSize: 14, lineHeight: 20 },
+  checkboxRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48 },
+  checkbox: {
+    width: 24,
+    height: 24,
+    borderRadius: 6,
+    borderWidth: 2,
     borderColor: COLORS.teal,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  retryText: { color: COLORS.teal, fontWeight: '800', fontSize: 14 },
-  backButtonOnly: {
-    minHeight: 44,
-    paddingHorizontal: 18,
+  checkboxChecked: { backgroundColor: COLORS.teal },
+  checkmark: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+  checkboxLabel: { flex: 1, color: COLORS.text, fontSize: 13, fontWeight: '700' },
+  modalActions: { flexDirection: 'row', gap: 10 },
+  modalCancel: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalCancelText: { color: COLORS.text, fontWeight: '800' },
+  modalPublish: {
+    flex: 1,
+    minHeight: 48,
     borderRadius: 12,
     backgroundColor: COLORS.teal,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  backButtonText: { color: '#FFFFFF', fontWeight: '800', fontSize: 14 },
+  modalPublishText: { color: '#FFFFFF', fontWeight: '800' },
   pressed: { opacity: 0.78 },
   disabled: { opacity: 0.5 },
 });

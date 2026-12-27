@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Keyboard,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -15,6 +14,7 @@ import {
 import { Stack, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { createCaretaker } from '../../lib/caretakersStore';
 import { createPatient, type CreatePatientInput } from '../../lib/patientsStore';
 
 const COLORS = {
@@ -44,16 +44,11 @@ export default function NewPatientScreen() {
   const [phone, setPhone] = useState('');
   const [caretakerName, setCaretakerName] = useState('');
   const [caretakerRelation, setCaretakerRelation] = useState('');
+  const [caretakerPhone, setCaretakerPhone] = useState('');
   const [currentProblem, setCurrentProblem] = useState('');
   const [history, setHistory] = useState('');
   const [admissionDate, setAdmissionDate] = useState(today());
   const [bedNo, setBedNo] = useState('');
-  const [pinSet, setPinSet] = useState(false);
-  const [pinVisible, setPinVisible] = useState(false);
-  const [pinStage, setPinStage] = useState<'first' | 'confirm' | 'done'>('first');
-  const [firstPin, setFirstPin] = useState('');
-  const [confirmPin, setConfirmPin] = useState('');
-  const [pinError, setPinError] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
@@ -80,70 +75,10 @@ export default function NewPatientScreen() {
     return '';
   };
 
-  const openPinPad = () => {
-    const validationError = validateIntake();
-    if (validationError) {
-      setErrorMessage(validationError);
-      return;
-    }
-    setErrorMessage('');
-    setPinError('');
-    setFirstPin('');
-    setConfirmPin('');
-    setPinStage('first');
-    setPinVisible(true);
-  };
-
-  const enterPinDigit = (digit: string) => {
-    setPinError('');
-    if (pinStage === 'done') return;
-
-    if (pinStage === 'first') {
-      const next = `${firstPin}${digit}`.slice(0, 4);
-      setFirstPin(next);
-      if (next.length === 4) {
-        setPinStage('confirm');
-        setConfirmPin('');
-      }
-      return;
-    }
-
-    const next = `${confirmPin}${digit}`.slice(0, 4);
-    setConfirmPin(next);
-    if (next.length === 4) {
-      if (next === firstPin) {
-        setPinSet(true);
-        setPinStage('done');
-      } else {
-        setPinError('PIN does not match. Enter the same PIN again.');
-        setConfirmPin('');
-        setPinStage('confirm');
-      }
-    }
-  };
-
-  const backspacePin = () => {
-    setPinError('');
-    if (pinStage === 'first') setFirstPin((value) => value.slice(0, -1));
-    if (pinStage === 'confirm') setConfirmPin((value) => value.slice(0, -1));
-  };
-
-  const closePinPad = () => {
-    setPinVisible(false);
-    setPinStage('first');
-    setFirstPin('');
-    setConfirmPin('');
-    setPinError('');
-  };
-
   const savePatient = async () => {
     const validationError = validateIntake();
     if (validationError) {
       setErrorMessage(validationError);
-      return;
-    }
-    if (!pinSet) {
-      setErrorMessage('Set the caretaker PIN before saving.');
       return;
     }
 
@@ -163,12 +98,18 @@ export default function NewPatientScreen() {
       history: history.trim(),
       admissionDate,
       bedNo: bedNo.trim(),
-      caretakerPinSet: true,
+      caretakerPinSet: false,
     };
 
     try {
       const patient = await createPatient(input);
-      router.replace(`/patient-folder/${patient.id}` as never);
+      const caretaker = await createCaretaker({
+        patientId: patient.id,
+        name: caretakerName.trim(),
+        relation: caretakerRelation.trim(),
+        phone: caretakerPhone.trim(),
+      });
+      router.replace(`/caretaker/${caretaker.id}/set-pin?patientId=${patient.id}` as never);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Could not save the patient.');
     } finally {
@@ -242,12 +183,6 @@ export default function NewPatientScreen() {
                 </View>
               </View>
 
-              <Text style={styles.fieldLabel}>Caretaker name *</Text>
-              <TextInput value={caretakerName} onChangeText={setCaretakerName} style={styles.input} placeholder="Caretaker full name" placeholderTextColor={COLORS.muted} autoCapitalize="words" />
-
-              <Text style={styles.fieldLabel}>Caretaker relation</Text>
-              <TextInput value={caretakerRelation} onChangeText={setCaretakerRelation} style={styles.input} placeholder="Wife, son, daughter, etc." placeholderTextColor={COLORS.muted} autoCapitalize="words" />
-
               <Text style={styles.fieldLabel}>Current problem</Text>
               <TextInput value={currentProblem} onChangeText={setCurrentProblem} style={[styles.input, styles.multiline]} placeholder="Describe the current condition" placeholderTextColor={COLORS.muted} multiline textAlignVertical="top" />
 
@@ -261,84 +196,29 @@ export default function NewPatientScreen() {
               <TextInput value={bedNo} onChangeText={setBedNo} style={styles.input} placeholder="ICU-04" placeholderTextColor={COLORS.muted} autoCapitalize="characters" />
             </View>
 
-            {pinSet ? (
-              <View style={styles.pinSuccess}>
-                <Text style={styles.pinSuccessText}>PIN set successfully</Text>
-              </View>
-            ) : (
-              <Pressable
-                accessibilityRole="button"
-                onPress={openPinPad}
-                style={({ pressed }) => [styles.pinButton, pressed && styles.pressed]}>
-                <Text style={styles.pinButtonText}>Set caretaker PIN</Text>
-              </Pressable>
-            )}
+            <View style={styles.formCard}>
+              <Text style={styles.sectionTitle}>Primary caretaker</Text>
 
-            {pinSet ? (
-              <Pressable
-                accessibilityRole="button"
-                disabled={isSaving}
-                onPress={savePatient}
-                style={({ pressed }) => [styles.saveButton, pressed && !isSaving && styles.pressed, isSaving && styles.disabled]}>
-                {isSaving ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.saveButtonText}>Save patient</Text>}
-              </Pressable>
-            ) : null}
+              <Text style={styles.fieldLabel}>Caretaker name *</Text>
+              <TextInput value={caretakerName} onChangeText={setCaretakerName} style={styles.input} placeholder="Caretaker full name" placeholderTextColor={COLORS.muted} autoCapitalize="words" />
+
+              <Text style={styles.fieldLabel}>Relation</Text>
+              <TextInput value={caretakerRelation} onChangeText={setCaretakerRelation} style={styles.input} placeholder="Son, Daughter, Wife, Husband, etc." placeholderTextColor={COLORS.muted} autoCapitalize="words" />
+
+              <Text style={styles.fieldLabel}>Phone (optional)</Text>
+              <TextInput value={caretakerPhone} onChangeText={setCaretakerPhone} style={styles.input} placeholder="9876543210" placeholderTextColor={COLORS.muted} keyboardType="phone-pad" />
+            </View>
+
+            <Pressable
+              accessibilityRole="button"
+              disabled={isSaving}
+              onPress={savePatient}
+              style={({ pressed }) => [styles.saveButton, pressed && !isSaving && styles.pressed, isSaving && styles.disabled]}>
+              {isSaving ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.saveButtonText}>Save & set caretaker PIN</Text>}
+            </Pressable>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
-
-      <Modal visible={pinVisible} animationType="slide" presentationStyle="fullScreen" onRequestClose={closePinPad}>
-        <SafeAreaView style={styles.pinSafeArea}>
-          <Pressable onPress={closePinPad} accessibilityRole="button" style={styles.pinCloseButton}>
-            <Text style={styles.pinCloseText}>Cancel</Text>
-          </Pressable>
-
-          {pinStage === 'done' ? (
-            <View style={styles.pinDoneState}>
-              <Text style={styles.pinDoneIcon}>●</Text>
-              <Text style={styles.pinDoneTitle}>PIN set. Please return the phone to the doctor.</Text>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setPinVisible(false)}
-                style={styles.pinDoneButton}>
-                <Text style={styles.pinDoneButtonText}>Continue</Text>
-              </Pressable>
-            </View>
-          ) : (
-            <View style={styles.pinPadContainer}>
-              <Text style={styles.pinHandMessage}>Please hand the phone to the caretaker</Text>
-              <Text style={styles.pinInstruction}>{pinStage === 'first' ? 'Enter 4-digit PIN' : 'Enter the same PIN again'}</Text>
-
-              <View style={styles.dotsRow}>
-                {[0, 1, 2, 3].map((index) => {
-                  const value = pinStage === 'first' ? firstPin : confirmPin;
-                  return <View key={index} style={[styles.dot, index < value.length && styles.dotFilled]} />;
-                })}
-              </View>
-
-              {pinError ? <Text style={styles.pinErrorText}>{pinError}</Text> : null}
-
-              <View style={styles.numberGrid}>
-                {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((number) => (
-                  <Pressable
-                    key={number}
-                    onPress={() => enterPinDigit(String(number))}
-                    style={({ pressed }) => [styles.numberKey, pressed && styles.pressed]}>
-                    <Text style={styles.numberKeyText}>{number}</Text>
-                  </Pressable>
-                ))}
-                <View style={styles.numberKeyPlaceholder} />
-                <Pressable onPress={() => enterPinDigit('0')} style={({ pressed }) => [styles.numberKey, pressed && styles.pressed]}>
-                  <Text style={styles.numberKeyText}>0</Text>
-                </Pressable>
-                <Pressable onPress={backspacePin} style={({ pressed }) => [styles.numberKey, pressed && styles.pressed]}>
-                  <Text style={styles.numberKeyText}>⌫</Text>
-                </Pressable>
-              </View>
-            </View>
-          )}
-        </SafeAreaView>
-      </Modal>
     </SafeAreaView>
   );
 }
@@ -357,6 +237,7 @@ const styles = StyleSheet.create({
   previewText: { color: COLORS.text, fontSize: 16, fontWeight: '800', marginTop: 6 },
   errorText: { color: COLORS.error, backgroundColor: COLORS.errorBackground, borderRadius: 12, padding: 12, fontSize: 14, lineHeight: 20 },
   formCard: { backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 16 },
+  sectionTitle: { color: COLORS.text, fontSize: 17, fontWeight: '800', marginBottom: 4 },
   fieldLabel: { color: COLORS.text, fontSize: 14, fontWeight: '700', marginTop: 12, marginBottom: 7 },
   input: { minHeight: 52, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, backgroundColor: '#FBFDFC', color: COLORS.text, fontSize: 15, paddingHorizontal: 14 },
   multiline: { minHeight: 92, paddingTop: 14, paddingBottom: 14 },

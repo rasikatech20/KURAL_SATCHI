@@ -14,6 +14,7 @@ REQUIRED_VARS = [
     "DEEPGRAM_MODEL",
     "GEMINI_API_KEY",
     "GEMINI_MODEL",
+    "PIN_PEPPER",
 ]
 
 
@@ -36,4 +37,5 @@ DEEPGRAM_API_KEY: str = _require("DEEPGRAM_API_KEY")
 DEEPGRAM_MODEL: str = _require("DEEPGRAM_MODEL")
 GEMINI_API_KEY: str = _require("GEMINI_API_KEY")
 GEMINI_MODEL: str = _require("GEMINI_MODEL")
+PIN_PEPPER: str = _require("PIN_PEPPER")
 DEV_MODE: bool = os.getenv("DEV_MODE", "false").strip().lower() in ("true", "1", "yes")

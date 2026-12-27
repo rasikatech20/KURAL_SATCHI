@@ -3,8 +3,11 @@ import { supabase } from './supabase';
 export type SpeakerRole = 'doctor' | 'caretaker' | 'other';
 
 export type SpeakerMap = {
+  mode?: 'voice' | 'content';
   labels: Record<string, string>;
   types: Record<string, SpeakerRole>;
+  segment_roles?: Record<string, SpeakerRole>;
+  segment_labels?: Record<string, string>;
 };
 
 export type TranscriptSegment = {

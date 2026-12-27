@@ -13,6 +13,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { transcribeRecording } from '../../../lib/api';
 import {
+  createCaretaker,
+  listCaretakers,
+  type Caretaker,
+} from '../../../lib/caretakersStore';
+import {
   dischargePatient,
   getPatient,
   totalDaysInIcu,
@@ -71,9 +76,17 @@ export default function PatientFolderScreen() {
   const [patient, setPatient] = useState<Patient | null>(null);
   const [recordings, setRecordings] = useState<Recording[]>([]);
   const [reports, setReports] = useState<ReportSummary[]>([]);
+  const [caretakers, setCaretakers] = useState<Caretaker[]>([]);
   const [transcribingId, setTranscribingId] = useState<string | null>(null);
   const [recordingError, setRecordingError] = useState('');
   const [reportsError, setReportsError] = useState('');
+  const [addCaretakerVisible, setAddCaretakerVisible] = useState(false);
+  const [newCtName, setNewCtName] = useState('');
+  const [newCtRelation, setNewCtRelation] = useState('');
+  const [newCtPhone, setNewCtPhone] = useState('');
+  const [newCtError, setNewCtError] = useState('');
+  const [isAddingCt, setIsAddingCt] = useState(false);
+  const [resetTarget, setResetTarget] = useState<Caretaker | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(true);
   const [dischargeVisible, setDischargeVisible] = useState(false);
   const [confirmVisible, setConfirmVisible] = useState(false);
@@ -88,6 +101,7 @@ export default function PatientFolderScreen() {
       setPatient(null);
       setRecordings([]);
       setReports([]);
+      setCaretakers([]);
       return () => { active = false; };
     }
     void getPatient(patientId)
@@ -99,6 +113,13 @@ export default function PatientFolderScreen() {
           setPatient(null);
           setErrorMessage(error instanceof Error ? error.message : 'Unable to load patient.');
         }
+      });
+    void listCaretakers(patientId)
+      .then((loaded) => {
+        if (active) setCaretakers(loaded);
+      })
+      .catch(() => {
+        // Ignore if table not available.
       });
     void listReports(patientId)
       .then((loadedReports) => {
@@ -144,6 +165,33 @@ export default function PatientFolderScreen() {
   const recovered = patient.status === 'recovered';
   const reportedRecordingIds = new Set(reports.map((r) => r.recordingId));
   const pendingRecordings = recordings.filter((rec) => !reportedRecordingIds.has(rec.id));
+  const pendingVerificationCount = reports.filter((r) => r.status !== 'verified').length;
+
+  const handleAddCaretaker = async () => {
+    setNewCtError('');
+    if (!newCtName.trim()) {
+      setNewCtError('Caretaker name is required.');
+      return;
+    }
+    setIsAddingCt(true);
+    try {
+      const ct = await createCaretaker({
+        patientId: patient.id,
+        name: newCtName.trim(),
+        relation: newCtRelation.trim(),
+        phone: newCtPhone.trim(),
+      });
+      setAddCaretakerVisible(false);
+      setNewCtName('');
+      setNewCtRelation('');
+      setNewCtPhone('');
+      router.push(`/caretaker/${ct.id}/set-pin?patientId=${patient.id}` as never);
+    } catch (error) {
+      setNewCtError(error instanceof Error ? error.message : 'Could not add caretaker.');
+    } finally {
+      setIsAddingCt(false);
+    }
+  };
 
   const openDischargeForm = () => {
     setDischargeDate(today());
@@ -315,7 +363,69 @@ export default function PatientFolderScreen() {
           </View>
 
           <View style={styles.sectionCard}>
-            <Text style={styles.sectionTitle}>Reports</Text>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionTitle}>Caretakers</Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setNewCtError('');
+                  setAddCaretakerVisible(true);
+                }}
+                style={({ pressed }) => [styles.smallActionBtn, pressed && styles.pressed]}>
+                <Text style={styles.smallActionBtnText}>+ Add caretaker</Text>
+              </Pressable>
+            </View>
+            {caretakers.length === 0 ? (
+              <View style={styles.reportsEmpty}>
+                <Text style={styles.reportEmptyText}>No caretakers added yet.</Text>
+              </View>
+            ) : (
+              <View style={styles.reportsList}>
+                {caretakers.map((ct) => (
+                  <View key={ct.id} style={styles.reportCard}>
+                    <View style={styles.reportHeader}>
+                      <Text style={styles.reportTitle}>
+                        {ct.name}
+                        {ct.relation ? ` (${ct.relation})` : ''}
+                      </Text>
+                      <Text style={[styles.reportBadge, ct.pinSet ? styles.verified : styles.unverified]}>
+                        {ct.pinSet ? '✓ PIN set' : 'PIN not set'}
+                      </Text>
+                    </View>
+                    <View style={styles.ctActionsRow}>
+                      {!ct.pinSet ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() =>
+                            router.push(`/caretaker/${ct.id}/set-pin?patientId=${patient.id}` as never)
+                          }
+                          style={({ pressed }) => [styles.ctActionBtn, pressed && styles.pressed]}>
+                          <Text style={styles.ctActionBtnText}>Set PIN</Text>
+                        </Pressable>
+                      ) : (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => setResetTarget(ct)}
+                          style={({ pressed }) => [styles.ctActionBtn, pressed && styles.pressed]}>
+                          <Text style={styles.ctActionBtnText}>Reset PIN</Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+
+          <View style={styles.sectionCard}>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionTitle}>Reports</Text>
+              {pendingVerificationCount > 0 ? (
+                <Text style={styles.pendingVerifyText}>
+                  Pending verification ({pendingVerificationCount})
+                </Text>
+              ) : null}
+            </View>
             {reportsError ? <Text style={styles.modalError}>{reportsError}</Text> : null}
             {reports.length === 0 ? (
               <View style={styles.reportsEmpty}>
@@ -323,22 +433,34 @@ export default function PatientFolderScreen() {
               </View>
             ) : (
               <View style={styles.reportsList}>
-                {reports.map((report) => (
-                  <Pressable
-                    key={report.id}
-                    accessibilityRole="button"
-                    onPress={() => router.push(`/report/${report.id}` as never)}
-                    style={({ pressed }) => [styles.reportCard, pressed && styles.pressed]}>
-                    <View style={styles.reportHeader}>
-                      <Text style={styles.reportTitle}>Report #{report.reportNo}</Text>
-                      <Text style={[styles.reportBadge, report.status === 'verified' ? styles.verified : styles.unverified]}>
-                        {report.status === 'verified' ? '🟢 VERIFIED' : '🔴 UNVERIFIED'}
-                      </Text>
-                    </View>
-                    <Text style={styles.reportTemplate}>{report.templateName}</Text>
-                    <Text style={styles.reportDate}>{formatRecordingDate(report.createdAt)}</Text>
-                  </Pressable>
-                ))}
+                {reports.map((report) => {
+                  const badgeText =
+                    report.status === 'verified'
+                      ? '🟢 VERIFIED'
+                      : report.disputed
+                        ? '⚠️ DISPUTED'
+                        : '🔴 UNVERIFIED';
+                  const badgeStyle =
+                    report.status === 'verified'
+                      ? styles.verified
+                      : report.disputed
+                        ? styles.disputedBadge
+                        : styles.unverified;
+                  return (
+                    <Pressable
+                      key={report.id}
+                      accessibilityRole="button"
+                      onPress={() => router.push(`/report/${report.id}` as never)}
+                      style={({ pressed }) => [styles.reportCard, pressed && styles.pressed]}>
+                      <View style={styles.reportHeader}>
+                        <Text style={styles.reportTitle}>Report #{report.reportNo}</Text>
+                        <Text style={[styles.reportBadge, badgeStyle]}>{badgeText}</Text>
+                      </View>
+                      <Text style={styles.reportTemplate}>{report.templateName}</Text>
+                      <Text style={styles.reportDate}>{formatRecordingDate(report.createdAt)}</Text>
+                    </Pressable>
+                  );
+                })}
               </View>
             )}
           </View>
@@ -420,6 +542,87 @@ export default function PatientFolderScreen() {
           </View>
         </View>
       </Modal>
+
+      <Modal visible={addCaretakerVisible} animationType="slide" transparent={false} onRequestClose={() => setAddCaretakerVisible(false)}>
+        <SafeAreaView style={styles.modalSafeArea}>
+          <View style={styles.modalContent}>
+            <Pressable onPress={() => setAddCaretakerVisible(false)} style={styles.modalClose}>
+              <Text style={styles.modalCloseText}>Cancel</Text>
+            </Pressable>
+            <Text style={styles.modalTitle}>Add caretaker</Text>
+            <Text style={styles.modalSubtitle}>Add a caretaker, then hand them the phone to set their private PIN.</Text>
+
+            {newCtError ? <Text style={styles.modalError}>{newCtError}</Text> : null}
+
+            <Text style={styles.fieldLabel}>Caretaker name *</Text>
+            <TextInput
+              value={newCtName}
+              onChangeText={setNewCtName}
+              style={styles.textInput}
+              placeholder="Full name"
+              placeholderTextColor={COLORS.muted}
+              autoCapitalize="words"
+            />
+
+            <Text style={styles.fieldLabel}>Relation</Text>
+            <TextInput
+              value={newCtRelation}
+              onChangeText={setNewCtRelation}
+              style={styles.textInput}
+              placeholder="Son, Daughter, Wife, Husband, etc."
+              placeholderTextColor={COLORS.muted}
+              autoCapitalize="words"
+            />
+
+            <Text style={styles.fieldLabel}>Phone (optional)</Text>
+            <TextInput
+              value={newCtPhone}
+              onChangeText={setNewCtPhone}
+              style={styles.textInput}
+              placeholder="9876543210"
+              placeholderTextColor={COLORS.muted}
+              keyboardType="phone-pad"
+            />
+
+            <Pressable
+              accessibilityRole="button"
+              disabled={isAddingCt}
+              onPress={() => void handleAddCaretaker()}
+              style={({ pressed }) => [styles.modalContinue, pressed && styles.pressed]}>
+              <Text style={styles.modalContinueText}>
+                {isAddingCt ? 'Saving…' : 'Save & set PIN'}
+              </Text>
+            </Pressable>
+          </View>
+        </SafeAreaView>
+      </Modal>
+
+      <Modal visible={Boolean(resetTarget)} animationType="fade" transparent onRequestClose={() => setResetTarget(null)}>
+        <View style={styles.confirmBackdrop}>
+          <View style={styles.confirmCard}>
+            <Text style={styles.confirmTitle}>Reset caretaker PIN?</Text>
+            <Text style={styles.confirmText}>
+              {resetTarget?.name} will need to enter a new 4-digit PIN. Continue?
+            </Text>
+            <View style={styles.confirmActions}>
+              <Pressable onPress={() => setResetTarget(null)} style={styles.confirmCancel}>
+                <Text style={styles.confirmCancelText}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  const target = resetTarget;
+                  setResetTarget(null);
+                  if (target) {
+                    router.push(`/caretaker/${target.id}/set-pin?patientId=${patient.id}&reset=true` as never);
+                  }
+                }}
+                style={styles.confirmProceed}>
+                <Text style={styles.confirmProceedText}>Reset PIN</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -457,7 +660,15 @@ const styles = StyleSheet.create({
   daysText: { color: '#176B46', fontSize: 13, fontWeight: '800', marginTop: 8 },
   sectionCard: { backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 16 },
   sectionHeader: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
   sectionTitle: { color: COLORS.text, fontSize: 18, fontWeight: '800' },
+  smallActionBtn: { minHeight: 48, paddingHorizontal: 12, borderRadius: 10, backgroundColor: '#EAF5F3', alignItems: 'center', justifyContent: 'center' },
+  smallActionBtnText: { color: COLORS.teal, fontSize: 13, fontWeight: '800' },
+  pendingVerifyText: { color: COLORS.error, fontSize: 12, fontWeight: '800' },
+  disputedBadge: { color: '#B45309' },
+  ctActionsRow: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  ctActionBtn: { minHeight: 48, paddingHorizontal: 14, borderRadius: 10, borderWidth: 1, borderColor: COLORS.teal, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.surface },
+  ctActionBtnText: { color: COLORS.teal, fontSize: 13, fontWeight: '800' },
   sectionChevron: { color: COLORS.teal, fontSize: 20, fontWeight: '800' },
   detailsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingTop: 6 },
   detailItem: { width: '48%', minHeight: 62, borderRadius: 12, backgroundColor: '#F7FAF9', padding: 10 },

@@ -11,8 +11,10 @@ import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-rou
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import type { KeywordPoint } from '../../../lib/api';
+import { getCaretaker, type Caretaker } from '../../../lib/caretakersStore';
 import { getPatient, type Patient } from '../../../lib/patientsStore';
 import { getReport, type Report } from '../../../lib/reportsStore';
+import { supabase } from '../../../lib/supabase';
 
 const COLORS = {
   background: '#F6FAF9',
@@ -66,6 +68,8 @@ export default function ReportScreen() {
 
   const [report, setReport] = useState<Report | null>(null);
   const [patient, setPatient] = useState<Patient | null>(null);
+  const [verifiedByCaretaker, setVerifiedByCaretaker] = useState<Caretaker | null>(null);
+  const [disputeComment, setDisputeComment] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
 
@@ -94,6 +98,24 @@ export default function ReportScreen() {
         setPatient(loadedPatient);
       } else {
         setPatient(null);
+      }
+      if (loaded?.verifiedBy) {
+        const ct = await getCaretaker(loaded.verifiedBy).catch(() => null);
+        setVerifiedByCaretaker(ct);
+      } else {
+        setVerifiedByCaretaker(null);
+      }
+      if (loaded?.disputed && loaded.status !== 'verified') {
+        const { data: verRows } = await supabase
+          .from('report_verifications')
+          .select('comment')
+          .eq('report_id', loaded.id)
+          .eq('action', 'disputed')
+          .order('created_at', { ascending: false })
+          .limit(1);
+        setDisputeComment((verRows?.[0]?.comment as string | null | undefined) ?? null);
+      } else {
+        setDisputeComment(null);
       }
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Unable to load report.');
@@ -243,7 +265,17 @@ export default function ReportScreen() {
                   styles.statusBannerTitle,
                   isVerified ? styles.verifiedText : styles.unverifiedText,
                 ]}>
-                {isVerified ? '🟢 VERIFIED' : '🔴 UNVERIFIED'}
+                {isVerified
+                  ? `🟢 VERIFIED${
+                      verifiedByCaretaker
+                        ? ` by ${verifiedByCaretaker.name}${
+                            verifiedByCaretaker.relation
+                              ? ` (${verifiedByCaretaker.relation})`
+                              : ''
+                          }`
+                        : ''
+                    }${report.verifiedAt ? ` on ${formatDate(report.verifiedAt)}` : ''}`
+                  : '🔴 UNVERIFIED'}
               </Text>
               <Text
                 style={[
@@ -251,10 +283,28 @@ export default function ReportScreen() {
                   isVerified ? styles.verifiedText : styles.unverifiedText,
                 ]}>
                 {isVerified
-                  ? 'Caretaker verified and locked'
+                  ? 'This report is locked.'
                   : 'Caretaker verification pending'}
               </Text>
             </View>
+
+            {!isVerified && report.disputed ? (
+              <View style={styles.disputedBanner}>
+                <Text style={styles.disputedBannerTitle}>⚠️ Caretaker reported a problem</Text>
+                {disputeComment ? (
+                  <Text style={styles.disputedBannerComment}>{disputeComment}</Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            {!isVerified ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => router.push(`/report/${report.id}/verify` as never)}
+                style={({ pressed }) => [styles.verifyActionBtn, pressed && styles.pressed]}>
+                <Text style={styles.verifyActionBtnText}>Caretaker verification</Text>
+              </Pressable>
+            ) : null}
 
             {/* Primary Tabs: Filled template | Full conversation */}
             <View style={styles.tabBar}>
@@ -607,6 +657,24 @@ const styles = StyleSheet.create({
   statusBannerSubtitle: { fontSize: 13, fontWeight: '600' },
   unverifiedText: { color: COLORS.error },
   verifiedText: { color: COLORS.verified },
+  disputedBanner: {
+    backgroundColor: COLORS.warningBackground,
+    borderColor: COLORS.warningBorder,
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 14,
+    gap: 4,
+  },
+  disputedBannerTitle: { color: COLORS.warningText, fontSize: 14, fontWeight: '800' },
+  disputedBannerComment: { color: COLORS.text, fontSize: 13, lineHeight: 19 },
+  verifyActionBtn: {
+    minHeight: 50,
+    borderRadius: 14,
+    backgroundColor: COLORS.teal,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  verifyActionBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
   tabBar: {
     flexDirection: 'row',
     backgroundColor: '#EAF1F0',

@@ -7,6 +7,7 @@ export type ReportSummary = {
   reportNo: number;
   templateName: string;
   status: 'unverified' | 'verified';
+  disputed: boolean;
   createdAt: string;
 };
 
@@ -26,6 +27,9 @@ export type Report = {
   durationSeconds: number;
   templateConfidence: number | null;
   status: 'unverified' | 'verified';
+  verifiedAt: string | null;
+  verifiedBy: string | null;
+  disputed: boolean;
   createdAt: string;
 };
 
@@ -35,6 +39,7 @@ type ReportSummaryRow = {
   report_no: number;
   content: ReportContent | null;
   status: 'unverified' | 'verified';
+  disputed: boolean | null;
   created_at: string;
 };
 
@@ -54,6 +59,9 @@ type ReportRow = {
   duration_seconds: number;
   template_confidence: number | null;
   status: 'unverified' | 'verified';
+  verified_at: string | null;
+  verified_by: string | null;
+  disputed: boolean | null;
   created_at: string;
 };
 
@@ -75,6 +83,7 @@ function mapSummary(row: ReportSummaryRow): ReportSummary {
     reportNo: Number(row.report_no ?? 0),
     templateName: row.content?.template?.name ?? 'Report',
     status: row.status === 'verified' ? 'verified' : 'unverified',
+    disputed: Boolean(row.disputed),
     createdAt: row.created_at,
   };
 }
@@ -99,6 +108,9 @@ function mapReport(row: ReportRow): Report {
         ? null
         : Number(row.template_confidence),
     status: row.status === 'verified' ? 'verified' : 'unverified',
+    verifiedAt: row.verified_at ?? null,
+    verifiedBy: row.verified_by ?? null,
+    disputed: Boolean(row.disputed),
     createdAt: row.created_at,
   };
 }
@@ -109,7 +121,7 @@ function mapReport(row: ReportRow): Report {
 export async function listReports(patientId: string): Promise<ReportSummary[]> {
   const { data, error } = await supabase
     .from('reports')
-    .select('id, recording_id, report_no, content, status, created_at')
+    .select('id, recording_id, report_no, content, status, disputed, created_at')
     .eq('patient_id', patientId)
     .order('created_at', { ascending: false });
 
@@ -121,7 +133,7 @@ export async function getReport(id: string): Promise<Report | null> {
   const { data, error } = await supabase
     .from('reports')
     .select(
-      'id, patient_id, doctor_id, template_id, recording_id, transcript_id, report_no, content, content_sha256, transcript, transcript_sha256, audio_sha256, duration_seconds, template_confidence, status, created_at',
+      'id, patient_id, doctor_id, template_id, recording_id, transcript_id, report_no, content, content_sha256, transcript, transcript_sha256, audio_sha256, duration_seconds, template_confidence, status, verified_at, verified_by, disputed, created_at',
     )
     .eq('id', id)
     .maybeSingle();
@@ -134,7 +146,7 @@ export async function getReportByRecording(recordingId: string): Promise<Report 
   const { data, error } = await supabase
     .from('reports')
     .select(
-      'id, patient_id, doctor_id, template_id, recording_id, transcript_id, report_no, content, content_sha256, transcript, transcript_sha256, audio_sha256, duration_seconds, template_confidence, status, created_at',
+      'id, patient_id, doctor_id, template_id, recording_id, transcript_id, report_no, content, content_sha256, transcript, transcript_sha256, audio_sha256, duration_seconds, template_confidence, status, verified_at, verified_by, disputed, created_at',
     )
     .eq('recording_id', recordingId)
     .maybeSingle();

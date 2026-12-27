@@ -71,6 +71,10 @@ export default function TranscriptScreen() {
   const [pickerError, setPickerError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
+  // Single-line role correction modal state
+  const [editingSegmentId, setEditingSegmentId] = useState<string | null>(null);
+  const [isSavingLine, setIsSavingLine] = useState(false);
+
   // Generate report bottom-sheet state
   const [reportSheetOpen, setReportSheetOpen] = useState(false);
   const [isSuggesting, setIsSuggesting] = useState(false);
@@ -128,8 +132,12 @@ export default function TranscriptScreen() {
     return Array.from(map.entries()).map(([speaker, sample]) => ({ speaker, sample }));
   }, [segments]);
 
-  const hasLabels = Object.keys(speakerMap.labels ?? {}).length > 0;
-  const needsCheck = !hasLabels || (assignment?.confidence ?? 0) < 0.7;
+  const hasLabels =
+    Object.keys(speakerMap.labels ?? {}).length > 0 ||
+    Object.keys(speakerMap.segment_roles ?? {}).length > 0;
+  const isContentMode = speakerMap.mode === 'content';
+  const lowConfidence = (assignment?.confidence ?? 0) < 0.7;
+  const needsCheck = !hasLabels || lowConfidence;
   const onlyOneSpeaker = speakerSamples.length === 1;
 
   // Map each doctor speaker number to a consistent shade index.
@@ -206,6 +214,50 @@ export default function TranscriptScreen() {
     }
   };
 
+  const handleConfirmLabelsLookCorrect = async () => {
+    if (!transcript || isSavingLine) return;
+    setIsSavingLine(true);
+    setErrorMessage('');
+    try {
+      const saved = await saveSpeakerMap(transcript.id, speakerMap);
+      setAssignment(saved);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Could not confirm speaker labels.');
+    } finally {
+      setIsSavingLine(false);
+    }
+  };
+
+  const handleUpdateSegmentRole = async (segmentId: string, newRole: SpeakerRole) => {
+    if (!transcript || isSavingLine) return;
+    setIsSavingLine(true);
+    setErrorMessage('');
+    try {
+      const nextSegmentRoles: Record<string, SpeakerRole> = {
+        ...(speakerMap.segment_roles ?? {}),
+        [segmentId]: newRole,
+      };
+      const newLabel =
+        newRole === 'doctor' ? 'Doctor' : newRole === 'caretaker' ? 'Caretaker' : 'Other';
+      const nextSegmentLabels: Record<string, string> = {
+        ...(speakerMap.segment_labels ?? {}),
+        [segmentId]: newLabel,
+      };
+      const nextMap: SpeakerMap = {
+        ...speakerMap,
+        segment_roles: nextSegmentRoles,
+        segment_labels: nextSegmentLabels,
+      };
+      const saved = await saveSpeakerMap(transcript.id, nextMap);
+      setAssignment(saved);
+      setEditingSegmentId(null);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Could not update line role.');
+    } finally {
+      setIsSavingLine(false);
+    }
+  };
+
   const handleOpenGenerateReport = async () => {
     if (!resolvedRecordingId) return;
     setReportError('');
@@ -252,7 +304,7 @@ export default function TranscriptScreen() {
       const report = await generateReport(resolvedRecordingId, selectedTemplateId);
       setReportSheetOpen(false);
       // Replace transcript screen because the transcript no longer exists after purge.
-      router.replace(`/report/${report.id}` as never);
+      router.replace(`/report/${report.id}/verify` as never);
     } catch (error) {
       setReportError(
         error instanceof Error ? error.message : 'Could not generate report. Please try again.',
@@ -312,13 +364,31 @@ export default function TranscriptScreen() {
               </Text>
             </View>
 
-            {needsCheck ? (
+            {isContentMode ? (
+              <View style={styles.warningBanner}>
+                <Text style={styles.warningText}>
+                  Only one voice was detected, so roles were guessed from what was said. Tap any line to correct it.
+                </Text>
+              </View>
+            ) : needsCheck ? (
               <View style={styles.warningBanner}>
                 <Text style={styles.warningText}>Please check the speaker labels.</Text>
               </View>
             ) : null}
 
-            {onlyOneSpeaker ? (
+            {lowConfidence && hasLabels ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={isSavingLine}
+                onPress={() => void handleConfirmLabelsLookCorrect()}
+                style={({ pressed }) => [styles.confirmLabelsBtn, pressed && styles.pressed]}>
+                <Text style={styles.confirmLabelsBtnText}>
+                  {isSavingLine ? 'Saving…' : 'Labels look correct'}
+                </Text>
+              </Pressable>
+            ) : null}
+
+            {onlyOneSpeaker && !isContentMode ? (
               <View style={styles.infoBanner}>
                 <Text style={styles.infoText}>
                   Only one voice detected. Speak in turns for better results.
@@ -331,21 +401,32 @@ export default function TranscriptScreen() {
             <View style={styles.chatList}>
               {segments.map((seg) => {
                 const key = String(seg.speaker);
-                const role: SpeakerRole = speakerMap.types?.[key] ?? 'other';
-                const label = speakerMap.labels?.[key] ?? `Speaker ${seg.speaker}`;
+                const role: SpeakerRole =
+                  speakerMap.segment_roles?.[seg.id] ?? speakerMap.types?.[key] ?? 'other';
+                const label =
+                  speakerMap.segment_labels?.[seg.id] ??
+                  speakerMap.labels?.[key] ??
+                  `Speaker ${seg.speaker}`;
                 const shade = DOCTOR_SHADES[(doctorShadeIndex[key] ?? 0) % DOCTOR_SHADES.length];
 
                 if (role === 'doctor') {
                   return (
                     <View key={seg.id} style={[styles.bubbleRow, styles.rowRight]}>
-                      <View style={[styles.doctorBubble, { backgroundColor: shade }]}>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setEditingSegmentId(seg.id)}
+                        style={({ pressed }) => [
+                          styles.doctorBubble,
+                          { backgroundColor: shade },
+                          pressed && styles.pressed,
+                        ]}>
                         <View style={styles.metaRow}>
                           <Text style={styles.metaIdLight}>{seg.id}</Text>
                           <Text style={styles.metaLabelLight}>{label}</Text>
                           <Text style={styles.metaTimeLight}>{formatTime(seg.start)}</Text>
                         </View>
                         <Text style={styles.doctorText}>{seg.text}</Text>
-                      </View>
+                      </Pressable>
                     </View>
                   );
                 }
@@ -353,28 +434,37 @@ export default function TranscriptScreen() {
                 if (role === 'caretaker') {
                   return (
                     <View key={seg.id} style={[styles.bubbleRow, styles.rowLeft]}>
-                      <View style={styles.caretakerBubble}>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setEditingSegmentId(seg.id)}
+                        style={({ pressed }) => [
+                          styles.caretakerBubble,
+                          pressed && styles.pressed,
+                        ]}>
                         <View style={styles.metaRow}>
                           <Text style={styles.metaId}>{seg.id}</Text>
                           <Text style={styles.metaLabel}>{label}</Text>
                           <Text style={styles.metaTime}>{formatTime(seg.start)}</Text>
                         </View>
                         <Text style={styles.caretakerText}>{seg.text}</Text>
-                      </View>
+                      </Pressable>
                     </View>
                   );
                 }
 
                 return (
                   <View key={seg.id} style={[styles.bubbleRow, styles.rowCenter]}>
-                    <View style={styles.otherBubble}>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => setEditingSegmentId(seg.id)}
+                      style={({ pressed }) => [styles.otherBubble, pressed && styles.pressed]}>
                       <View style={styles.metaRow}>
                         <Text style={styles.metaId}>{seg.id}</Text>
                         <Text style={styles.metaOtherLabel}>{label}</Text>
                         <Text style={styles.metaTime}>{formatTime(seg.start)}</Text>
                       </View>
                       <Text style={styles.otherText}>{seg.text}</Text>
-                    </View>
+                    </Pressable>
                   </View>
                 );
               })}
@@ -612,6 +702,45 @@ export default function TranscriptScreen() {
           </View>
         </View>
       </Modal>
+
+      <Modal
+        visible={Boolean(editingSegmentId)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => {
+          if (!isSavingLine) setEditingSegmentId(null);
+        }}>
+        <View style={styles.sheetBackdrop}>
+          <View style={styles.sheetCard}>
+            <View style={styles.sheetHeader}>
+              <Text style={styles.sheetTitle}>Correct line {editingSegmentId}</Text>
+              <Pressable
+                accessibilityRole="button"
+                disabled={isSavingLine}
+                onPress={() => setEditingSegmentId(null)}
+                style={styles.sheetClose}>
+                <Text style={styles.backText}>Cancel</Text>
+              </Pressable>
+            </View>
+            <View style={styles.roleButtonsRow}>
+              {(['doctor', 'caretaker', 'other'] as SpeakerRole[]).map((r) => (
+                <Pressable
+                  key={r}
+                  accessibilityRole="button"
+                  disabled={isSavingLine}
+                  onPress={() => {
+                    if (editingSegmentId) void handleUpdateSegmentRole(editingSegmentId, r);
+                  }}
+                  style={({ pressed }) => [styles.roleButton, pressed && styles.pressed]}>
+                  <Text style={styles.roleButtonText}>
+                    {r === 'doctor' ? 'Doctor' : r === 'caretaker' ? 'Caretaker' : 'Other'}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -646,6 +775,16 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   warningText: { color: COLORS.warningText, fontSize: 14, fontWeight: '700' },
+  confirmLabelsBtn: {
+    minHeight: 48,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.teal,
+    backgroundColor: COLORS.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmLabelsBtnText: { color: COLORS.teal, fontSize: 14, fontWeight: '800' },
   infoBanner: {
     backgroundColor: '#EAF5F3',
     borderWidth: 1,

@@ -3,17 +3,20 @@
 import asyncio
 import hashlib
 import json
+import math
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import config
 from auth import get_current_doctor_id
-from llm import detect_roles, map_segments, rank_templates
+from llm import detect_and_assign_roles, map_segments, rank_templates
+from pins import check_pin, hash_pin, validate_new_pin
 from supabase_client import supabase
 from transcribe import build_segments, transcribe_audio
 
@@ -40,6 +43,19 @@ class SuggestTemplateRequest(BaseModel):
 class GenerateReportRequest(BaseModel):
     recording_id: str
     template_id: str
+
+
+class SetPinRequest(BaseModel):
+    pin: str
+    pin_confirm: str
+    reset: bool = False
+
+
+class VerifyReportRequest(BaseModel):
+    caretaker_id: str
+    pin: str
+    action: Literal["verified", "disputed"]
+    comment: str | None = None
 
 
 def _content_type_from_path(storage_path: str) -> str:
@@ -355,6 +371,24 @@ def _load_doctor_favourite_templates(doctor_id: str) -> list[dict[str, Any]]:
     return templates
 
 
+def _log_role_summary(
+    segments: list[dict[str, Any]],
+    speaker_map: dict[str, Any],
+    confidence: float,
+) -> None:
+    voices = len(_sorted_speakers(segments))
+    mode = speaker_map.get("mode") or ("content" if speaker_map.get("segment_roles") else "voice")
+    counts = {"doctor": 0, "caretaker": 0, "other": 0}
+    for seg in segments:
+        role, _ = _resolve_line_role_and_label(seg, speaker_map)
+        counts[role] = counts.get(role, 0) + 1
+    print(
+        f"[debug roles] voices={voices} | mode={mode} | "
+        f"doctor={counts['doctor']} caretaker={counts['caretaker']} other={counts['other']} | "
+        f"confidence={confidence:.2f}"
+    )
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -383,6 +417,36 @@ async def transcribe_recording(
     if existing:
         transcript_row = existing[0]
         assignment = _latest_speaker_assignment(transcript_row["id"])
+        segments_existing = transcript_row.get("segments") or []
+        existing_map = (assignment or {}).get("speaker_map") or {}
+        if (
+            assignment is not None
+            and assignment.get("source") == "auto"
+            and len(_sorted_speakers(segments_existing)) <= 1
+            and not existing_map.get("segment_roles")
+        ):
+            try:
+                role_result = detect_and_assign_roles(segments_existing)
+                speaker_map = role_result["speaker_map"]
+                confidence = role_result["confidence"]
+                assign_res = (
+                    supabase.table("speaker_assignments")
+                    .insert(
+                        {
+                            "transcript_id": transcript_row["id"],
+                            "doctor_id": doctor_id,
+                            "speaker_map": speaker_map,
+                            "source": "auto",
+                            "confidence": confidence,
+                        }
+                    )
+                    .execute()
+                )
+                if assign_res.data:
+                    assignment = assign_res.data[0]
+                _log_role_summary(segments_existing, speaker_map, confidence)
+            except Exception as exc:
+                print(f"[gemini role detection error] {type(exc).__name__}")
         return _build_response(transcript_row, assignment)
 
     # 3. Download audio from private storage bucket and compute SHA-256.
@@ -433,7 +497,7 @@ async def transcribe_recording(
     # 5. Detect speaker roles with Gemini; if Gemini fails, still return transcript.
     assignment: dict[str, Any] | None = None
     try:
-        role_result = detect_roles(segments)
+        role_result = detect_and_assign_roles(segments)
         speaker_map = role_result["speaker_map"]
         confidence = role_result["confidence"]
         assign_res = (
@@ -451,9 +515,9 @@ async def transcribe_recording(
         )
         if assign_res.data:
             assignment = assign_res.data[0]
-        print(f"[debug detect_roles] speaker_map={speaker_map} | confidence={confidence}")
+        _log_role_summary(segments, speaker_map, confidence)
     except Exception as exc:
-        print(f"[gemini role detection error] {exc}")
+        print(f"[gemini role detection error] {type(exc).__name__}")
         assignment = None
 
     return _build_response(transcript_row, assignment)
@@ -560,10 +624,10 @@ def generate_report(
         )
     speaker_map = assignment["speaker_map"]
 
-    # 3. Validate template is either a favourite of this doctor or built-in.
+    # 3. Validate template is built-in, published, or created by this doctor (drafts included).
     tpl_res = (
         supabase.table("templates")
-        .select("id, name, description, fields, is_builtin, usage_count")
+        .select("id, name, description, fields, is_builtin, is_published, created_by, usage_count")
         .eq("id", body.template_id)
         .limit(1)
         .execute()
@@ -578,10 +642,15 @@ def generate_report(
 
     favourites = _load_doctor_favourite_templates(doctor_id)
     fav_ids = {str(t["id"]) for t in favourites}
-    if not template.get("is_builtin") and str(template["id"]) not in fav_ids:
+    is_allowed = (
+        bool(template.get("is_builtin"))
+        or bool(template.get("is_published"))
+        or str(template.get("created_by") or "") == doctor_id
+    )
+    if not is_allowed:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Template must be a favourite or built-in template.",
+            detail="Template must be built-in, published, or created by you.",
         )
 
     # 4. Build non-'other' lines and ensure there is at least one doctor line.
@@ -867,6 +936,254 @@ def generate_report(
     return report_row
 
 
+@app.post("/caretakers/{caretaker_id}/set-pin")
+def set_caretaker_pin(
+    caretaker_id: str,
+    body: SetPinRequest,
+    doctor_id: str = Depends(get_current_doctor_id),
+) -> dict[str, Any]:
+    ct_res = (
+        supabase.table("caretakers")
+        .select("id, patient_id, doctor_id, pin_set")
+        .eq("id", caretaker_id)
+        .eq("doctor_id", doctor_id)
+        .limit(1)
+        .execute()
+    )
+    rows = ct_res.data or []
+    if not rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Caretaker not found.",
+        )
+    caretaker = rows[0]
+
+    if caretaker.get("pin_set") and not body.reset:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="PIN is already set. Use reset to change it.",
+        )
+
+    if body.pin != body.pin_confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="PINs do not match.",
+        )
+
+    is_valid, err_msg = validate_new_pin(body.pin)
+    if not is_valid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=err_msg,
+        )
+
+    pin_hash = hash_pin(body.pin)
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    supabase.table("caretaker_pins").upsert(
+        {
+            "caretaker_id": caretaker_id,
+            "pin_hash": pin_hash,
+            "failed_attempts": 0,
+            "locked_until": None,
+            "updated_at": now_iso,
+        },
+        on_conflict="caretaker_id",
+    ).execute()
+
+    supabase.table("caretakers").update({"pin_set": True}).eq("id", caretaker_id).execute()
+
+    print(f"[caretaker pin] caretaker_id={caretaker_id} reset={body.reset} outcome=set")
+    return {"ok": True, "caretaker_id": caretaker_id}
+
+
+@app.post("/reports/{report_id}/verify", response_model=None)
+def verify_report(
+    report_id: str,
+    body: VerifyReportRequest,
+    doctor_id: str = Depends(get_current_doctor_id),
+) -> Any:
+    # 1. Load report belonging to this doctor and ensure it is still unverified.
+    rep_res = (
+        supabase.table("reports")
+        .select("*")
+        .eq("id", report_id)
+        .eq("doctor_id", doctor_id)
+        .limit(1)
+        .execute()
+    )
+    rep_rows = rep_res.data or []
+    if not rep_rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Report not found.",
+        )
+    report = rep_rows[0]
+
+    if report.get("status") == "verified":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Already verified",
+        )
+
+    # 2. Load caretaker belonging to the same patient with pin_set = true.
+    ct_res = (
+        supabase.table("caretakers")
+        .select("id, patient_id, doctor_id, pin_set")
+        .eq("id", body.caretaker_id)
+        .eq("patient_id", report["patient_id"])
+        .eq("doctor_id", doctor_id)
+        .limit(1)
+        .execute()
+    )
+    ct_rows = ct_res.data or []
+    if not ct_rows or not ct_rows[0].get("pin_set"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Caretaker not found or PIN not set for this patient.",
+        )
+
+    # 3. Load caretaker_pins row and check lockout.
+    pin_res = (
+        supabase.table("caretaker_pins")
+        .select("caretaker_id, pin_hash, failed_attempts, locked_until")
+        .eq("caretaker_id", body.caretaker_id)
+        .limit(1)
+        .execute()
+    )
+    pin_rows = pin_res.data or []
+    if not pin_rows:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Caretaker PIN not set.",
+        )
+    pin_row = pin_rows[0]
+
+    now = datetime.now(timezone.utc)
+    locked_until_raw = pin_row.get("locked_until")
+    if locked_until_raw:
+        try:
+            locked_until = datetime.fromisoformat(str(locked_until_raw).replace("Z", "+00:00"))
+            if locked_until > now:
+                minutes_left = max(1, math.ceil((locked_until - now).total_seconds() / 60))
+                print(
+                    f"[report verify] report_id={report_id} caretaker_id={body.caretaker_id} outcome=locked"
+                )
+                return JSONResponse(
+                    status_code=status.HTTP_423_LOCKED,
+                    content={
+                        "detail": f"Too many attempts. Try again in {minutes_left} minutes.",
+                        "minutes_left": minutes_left,
+                    },
+                )
+        except ValueError:
+            pass
+
+    # 4. Check PIN.
+    if not check_pin(body.pin, str(pin_row.get("pin_hash") or "")):
+        attempts = int(pin_row.get("failed_attempts") or 0) + 1
+        if attempts >= 5:
+            lock_until_iso = (now + timedelta(minutes=15)).isoformat()
+            supabase.table("caretaker_pins").update(
+                {
+                    "failed_attempts": 0,
+                    "locked_until": lock_until_iso,
+                    "updated_at": now.isoformat(),
+                }
+            ).eq("caretaker_id", body.caretaker_id).execute()
+            print(
+                f"[report verify] report_id={report_id} caretaker_id={body.caretaker_id} outcome=locked_after_5"
+            )
+            return JSONResponse(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                content={"detail": "Wrong PIN", "attempts_left": 0},
+            )
+
+        attempts_left = 5 - attempts
+        supabase.table("caretaker_pins").update(
+            {
+                "failed_attempts": attempts,
+                "updated_at": now.isoformat(),
+            }
+        ).eq("caretaker_id", body.caretaker_id).execute()
+        print(
+            f"[report verify] report_id={report_id} caretaker_id={body.caretaker_id} outcome=wrong_pin"
+        )
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={"detail": "Wrong PIN", "attempts_left": attempts_left},
+        )
+
+    # 5. Correct PIN: reset failed attempts.
+    supabase.table("caretaker_pins").update(
+        {
+            "failed_attempts": 0,
+            "locked_until": None,
+            "updated_at": now.isoformat(),
+        }
+    ).eq("caretaker_id", body.caretaker_id).execute()
+
+    # 6. Integrity check: recompute SHA-256 of content and compare with content_sha256.
+    canonical_json = json.dumps(
+        report.get("content") or {}, sort_keys=True, separators=(",", ":")
+    )
+    computed_sha256 = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+    if computed_sha256 != str(report.get("content_sha256") or ""):
+        print(
+            f"[report verify] report_id={report_id} caretaker_id={body.caretaker_id} outcome=hash_mismatch"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Report content integrity check failed.",
+        )
+
+    # 7. Update report FIRST, then insert report_verifications log.
+    now_iso = now.isoformat()
+    if body.action == "verified":
+        update_payload: dict[str, Any] = {
+            "status": "verified",
+            "verified_at": now_iso,
+            "verified_by": body.caretaker_id,
+        }
+    else:
+        update_payload = {"disputed": True}
+
+    upd_res = (
+        supabase.table("reports")
+        .update(update_payload)
+        .eq("id", report_id)
+        .eq("doctor_id", doctor_id)
+        .execute()
+    )
+    if not upd_res.data:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update report.",
+        )
+    updated_report = upd_res.data[0]
+
+    # 8. Append verification log only after report update succeeds.
+    try:
+        supabase.table("report_verifications").insert(
+            {
+                "report_id": report_id,
+                "caretaker_id": body.caretaker_id,
+                "action": body.action,
+                "comment": (body.comment or "").strip() or None,
+                "content_sha256": computed_sha256,
+            }
+        ).execute()
+    except Exception:
+        print(
+            f"[report_verifications insert failed] report_id={report_id} caretaker_id={body.caretaker_id}"
+        )
+
+    print(
+        f"[report verify] report_id={report_id} caretaker_id={body.caretaker_id} outcome={body.action}"
+    )
+    return updated_report
+
+
 if config.DEV_MODE:
 
     @app.post("/dev/transcribe-file")
@@ -887,12 +1204,12 @@ if config.DEV_MODE:
         speaker_map: dict[str, Any] = {"labels": {}, "types": {}}
         confidence = 0.0
         try:
-            role_result = detect_roles(segments)
+            role_result = detect_and_assign_roles(segments)
             speaker_map = role_result["speaker_map"]
             confidence = role_result["confidence"]
-            print(f"[debug dev detect_roles] speaker_map={speaker_map} | confidence={confidence}")
+            _log_role_summary(segments, speaker_map, confidence)
         except Exception as exc:
-            print(f"[dev gemini role detection error] {exc}")
+            print(f"[dev gemini role detection error] {type(exc).__name__}")
 
         return {
             "model": model_used,

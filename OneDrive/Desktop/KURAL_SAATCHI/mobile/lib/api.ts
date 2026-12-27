@@ -98,8 +98,29 @@ export type GenerateReportResponse = {
   duration_seconds: number;
   template_confidence: number | null;
   status: 'unverified' | 'verified';
+  verified_at?: string | null;
+  verified_by?: string | null;
+  disputed?: boolean;
   created_at: string;
 };
+
+export class ApiError extends Error {
+  status: number;
+  attemptsLeft?: number;
+  minutesLeft?: number;
+
+  constructor(
+    message: string,
+    status: number,
+    extra?: { attemptsLeft?: number; minutesLeft?: number },
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.attemptsLeft = extra?.attemptsLeft;
+    this.minutesLeft = extra?.minutesLeft;
+  }
+}
 
 async function getAccessToken(): Promise<string> {
   const { data, error } = await supabase.auth.getSession();
@@ -140,13 +161,25 @@ async function apiFetch<T>(
 
     if (!response.ok) {
       let detail = '';
+      let attemptsLeft: number | undefined;
+      let minutesLeft: number | undefined;
       try {
-        const errJson = (await response.json()) as { detail?: string };
+        const errJson = (await response.json()) as {
+          detail?: string;
+          attempts_left?: number;
+          minutes_left?: number;
+        };
         detail = errJson.detail ?? '';
+        attemptsLeft = errJson.attempts_left;
+        minutesLeft = errJson.minutes_left;
       } catch {
         // Ignore non-JSON error bodies.
       }
-      throw new Error(detail || `Server returned an error (${response.status}).`);
+      throw new ApiError(
+        detail || `Server returned an error (${response.status}).`,
+        response.status,
+        { attemptsLeft, minutesLeft },
+      );
     }
 
     return (await response.json()) as T;
@@ -189,4 +222,36 @@ export async function generateReport(
     },
     GENERATE_REPORT_TIMEOUT_MS,
   );
+}
+
+export async function setCaretakerPin(
+  caretakerId: string,
+  pin: string,
+  pinConfirm: string,
+  reset: boolean = false,
+): Promise<{ ok: boolean; caretaker_id: string }> {
+  return apiFetch<{ ok: boolean; caretaker_id: string }>(`/caretakers/${caretakerId}/set-pin`, {
+    method: 'POST',
+    body: JSON.stringify({ pin, pin_confirm: pinConfirm, reset }),
+  });
+}
+
+export async function verifyReport(
+  reportId: string,
+  input: {
+    caretakerId: string;
+    pin: string;
+    action: 'verified' | 'disputed';
+    comment?: string;
+  },
+): Promise<GenerateReportResponse> {
+  return apiFetch<GenerateReportResponse>(`/reports/${reportId}/verify`, {
+    method: 'POST',
+    body: JSON.stringify({
+      caretaker_id: input.caretakerId,
+      pin: input.pin,
+      action: input.action,
+      comment: input.comment?.trim() || undefined,
+    }),
+  });
 }
