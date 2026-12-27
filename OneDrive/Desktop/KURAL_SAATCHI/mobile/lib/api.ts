@@ -2,7 +2,8 @@ import { supabase } from './supabase';
 import type { SpeakerMap, TranscriptSegment } from './transcriptsStore';
 
 const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? '').replace(/\/+$/, '');
-const REQUEST_TIMEOUT_MS = 120_000;
+const DEFAULT_TIMEOUT_MS = 180_000;
+const GENERATE_REPORT_TIMEOUT_MS = 180_000;
 
 export type TranscribeResponse = {
   transcript_id: string;
@@ -16,6 +17,90 @@ export type TranscribeResponse = {
   confidence: number;
 };
 
+export type TemplateSuggestion = {
+  template_id: string;
+  name: string;
+  description: string;
+  confidence: number;
+};
+
+export type KeywordPoint = {
+  text: string;
+  segment_id: string;
+  word_indices: number[];
+  full_text: string;
+};
+
+export type OtherStatement = {
+  segment_id: string;
+  label: string;
+  text: string;
+};
+
+export type ReportTranscriptSegment = {
+  id: string;
+  start: number;
+  end: number;
+  text: string;
+  role: 'doctor' | 'caretaker' | 'other';
+  label: string;
+};
+
+export type ReportTranscript = {
+  segments: ReportTranscriptSegment[];
+  speaker_map: SpeakerMap;
+  model: string;
+};
+
+export type ReportSection = {
+  heading: string;
+  hint: string;
+  segment_ids: string[];
+  points?: KeywordPoint[];
+  text: string;
+  speakers: string[];
+  discussed: boolean;
+};
+
+export type ReportQuery = {
+  question: string;
+  q_ids: string[];
+  asked_by: string[];
+  answer: string;
+  answer_points?: KeywordPoint[];
+  a_ids: string[];
+  answered_by: string[];
+  unanswered: boolean;
+};
+
+export type ReportContent = {
+  template: { id: string; name: string };
+  sections: ReportSection[];
+  queries: ReportQuery[];
+  other_statements?: OtherStatement[];
+  model: string;
+  generated_at: string;
+};
+
+export type GenerateReportResponse = {
+  id: string;
+  patient_id: string;
+  doctor_id: string;
+  template_id: string;
+  recording_id: string;
+  transcript_id: string;
+  report_no: number;
+  content: ReportContent;
+  content_sha256: string;
+  transcript?: ReportTranscript | null;
+  transcript_sha256?: string | null;
+  audio_sha256: string;
+  duration_seconds: number;
+  template_confidence: number | null;
+  status: 'unverified' | 'verified';
+  created_at: string;
+};
+
 async function getAccessToken(): Promise<string> {
   const { data, error } = await supabase.auth.getSession();
   if (error) {
@@ -24,19 +109,23 @@ async function getAccessToken(): Promise<string> {
   }
   const token = data.session?.access_token;
   if (!token) {
-    throw new Error('You must be signed in to transcribe a recording.');
+    throw new Error('You must be signed in to perform this action.');
   }
   return token;
 }
 
-async function apiFetch<T>(path: string, init: RequestInit): Promise<T> {
+async function apiFetch<T>(
+  path: string,
+  init: RequestInit,
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
+): Promise<T> {
   if (!API_URL) {
     throw new Error('Backend address is missing. Set EXPO_PUBLIC_API_URL in mobile/.env.');
   }
 
   const token = await getAccessToken();
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetch(`${API_URL}${path}`, {
@@ -79,4 +168,25 @@ export async function transcribeRecording(recordingId: string): Promise<Transcri
     method: 'POST',
     body: JSON.stringify({ recording_id: recordingId }),
   });
+}
+
+export async function suggestTemplate(recordingId: string): Promise<TemplateSuggestion[]> {
+  return apiFetch<TemplateSuggestion[]>('/suggest-template', {
+    method: 'POST',
+    body: JSON.stringify({ recording_id: recordingId }),
+  });
+}
+
+export async function generateReport(
+  recordingId: string,
+  templateId: string,
+): Promise<GenerateReportResponse> {
+  return apiFetch<GenerateReportResponse>(
+    '/generate-report',
+    {
+      method: 'POST',
+      body: JSON.stringify({ recording_id: recordingId, template_id: templateId }),
+    },
+    GENERATE_REPORT_TIMEOUT_MS,
+  );
 }

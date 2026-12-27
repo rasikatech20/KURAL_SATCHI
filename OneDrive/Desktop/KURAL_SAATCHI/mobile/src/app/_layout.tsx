@@ -34,6 +34,7 @@ function RootNavigator() {
           <Stack.Screen name="patient-folder/[id]" />
           <Stack.Screen name="record/[patientId]" />
           <Stack.Screen name="transcript/[recordingId]" />
+          <Stack.Screen name="report/[reportId]" />
           <Stack.Screen name="template-preview/[id]" />
           <Stack.Screen name="dashboard" />
         </Stack.Protected>

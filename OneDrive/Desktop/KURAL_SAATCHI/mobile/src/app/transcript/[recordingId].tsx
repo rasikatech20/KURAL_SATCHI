@@ -12,6 +12,12 @@ import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-rou
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
+  generateReport,
+  suggestTemplate,
+  type TemplateSuggestion,
+} from '../../../lib/api';
+import { listMyFavourites, type Favourite } from '../../../lib/templatesStore';
+import {
   buildSpeakerMap,
   getLatestSpeakerMap,
   getTranscriptByRecording,
@@ -64,6 +70,16 @@ export default function TranscriptScreen() {
   const [draftLeadDoctor, setDraftLeadDoctor] = useState<number | null>(null);
   const [pickerError, setPickerError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+
+  // Generate report bottom-sheet state
+  const [reportSheetOpen, setReportSheetOpen] = useState(false);
+  const [isSuggesting, setIsSuggesting] = useState(false);
+  const [suggestions, setSuggestions] = useState<TemplateSuggestion[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
+  const [allFavourites, setAllFavourites] = useState<Favourite[]>([]);
+  const [showAllFavourites, setShowAllFavourites] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [reportError, setReportError] = useState('');
 
   const load = useCallback(async () => {
     if (!resolvedRecordingId) {
@@ -190,6 +206,65 @@ export default function TranscriptScreen() {
     }
   };
 
+  const handleOpenGenerateReport = async () => {
+    if (!resolvedRecordingId) return;
+    setReportError('');
+    if (needsCheck) {
+      setReportError('Please check the speaker labels before generating.');
+      return;
+    }
+
+    setIsSuggesting(true);
+    setShowAllFavourites(false);
+    try {
+      const ranked = await suggestTemplate(resolvedRecordingId);
+      setSuggestions(ranked);
+      setSelectedTemplateId(ranked[0]?.template_id ?? null);
+      setAllFavourites([]);
+      setReportSheetOpen(true);
+    } catch (error) {
+      setReportError(
+        error instanceof Error ? error.message : 'Could not suggest a template. Please try again.',
+      );
+    } finally {
+      setIsSuggesting(false);
+    }
+  };
+
+  const handleShowOtherFavourites = async () => {
+    setReportError('');
+    try {
+      const favs = await listMyFavourites();
+      setAllFavourites(favs);
+      setShowAllFavourites(true);
+    } catch (error) {
+      setReportError(
+        error instanceof Error ? error.message : 'Could not load your favourite templates.',
+      );
+    }
+  };
+
+  const handleGenerateReport = async () => {
+    if (!resolvedRecordingId || !selectedTemplateId || isGenerating) return;
+    setIsGenerating(true);
+    setReportError('');
+    try {
+      const report = await generateReport(resolvedRecordingId, selectedTemplateId);
+      setReportSheetOpen(false);
+      // Replace transcript screen because the transcript no longer exists after purge.
+      router.replace(`/report/${report.id}` as never);
+    } catch (error) {
+      setReportError(
+        error instanceof Error ? error.message : 'Could not generate report. Please try again.',
+      );
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const suggestedIds = new Set(suggestions.map((s) => s.template_id));
+  const otherFavourites = allFavourites.filter((fav) => !suggestedIds.has(fav.templateId));
+
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <Stack.Screen options={{ title: 'Transcript', headerShown: false }} />
@@ -306,9 +381,28 @@ export default function TranscriptScreen() {
             </View>
 
             <View style={styles.reportFooter}>
-              <Pressable disabled style={styles.reportButtonDisabled}>
-                <Text style={styles.reportButtonText}>Generate report</Text>
-                <Text style={styles.reportComingSoon}>Coming soon</Text>
+              <View style={styles.privacyBanner}>
+                <Text style={styles.privacyBannerText}>
+                  This recording and transcript will be permanently deleted once the report is generated (or after 24 hours).
+                </Text>
+              </View>
+              {reportError && !reportSheetOpen ? (
+                <Text style={styles.errorBanner}>{reportError}</Text>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                disabled={isSuggesting || isGenerating}
+                onPress={() => void handleOpenGenerateReport()}
+                style={({ pressed }) => [
+                  styles.reportButton,
+                  pressed && styles.pressed,
+                  (isSuggesting || isGenerating) && styles.disabled,
+                ]}>
+                {isSuggesting ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.reportButtonText}>Generate report</Text>
+                )}
               </Pressable>
             </View>
           </View>
@@ -411,6 +505,113 @@ export default function TranscriptScreen() {
           </ScrollView>
         </SafeAreaView>
       </Modal>
+
+      <Modal
+        visible={reportSheetOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => {
+          if (!isGenerating) setReportSheetOpen(false);
+        }}>
+        <View style={styles.sheetBackdrop}>
+          <View style={styles.sheetCard}>
+            <View style={styles.sheetHeader}>
+              <Text style={styles.sheetTitle}>Choose a template</Text>
+              <Pressable
+                accessibilityRole="button"
+                disabled={isGenerating}
+                onPress={() => setReportSheetOpen(false)}
+                style={styles.sheetClose}>
+                <Text style={styles.backText}>Close</Text>
+              </Pressable>
+            </View>
+
+            {reportError ? <Text style={styles.errorBanner}>{reportError}</Text> : null}
+
+            {isGenerating ? (
+              <View style={styles.generatingBox}>
+                <ActivityIndicator color={COLORS.teal} size="large" />
+                <Text style={styles.generatingTitle}>Filling template…</Text>
+                <Text style={styles.generatingHint}>
+                  Copying exact sentences from the conversation and deleting the audio for privacy.
+                </Text>
+              </View>
+            ) : (
+              <ScrollView style={styles.sheetList} contentContainerStyle={styles.sheetListContent}>
+                {suggestions.map((sug, index) => {
+                  const selected = selectedTemplateId === sug.template_id;
+                  const pct = Math.round(sug.confidence * 100);
+                  return (
+                    <Pressable
+                      key={sug.template_id}
+                      accessibilityRole="button"
+                      onPress={() => setSelectedTemplateId(sug.template_id)}
+                      style={[styles.templateOption, selected && styles.templateOptionSelected]}>
+                      <View style={styles.templateOptionHeader}>
+                        <Text style={styles.templateOptionName}>
+                          {index === 0 ? '⭐ ' : ''}
+                          {sug.name}
+                        </Text>
+                        <Text style={styles.confidenceBadge}>{pct}%</Text>
+                      </View>
+                      {sug.description ? (
+                        <Text style={styles.templateOptionDesc} numberOfLines={2}>
+                          {sug.description}
+                        </Text>
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+
+                {!showAllFavourites ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => void handleShowOtherFavourites()}
+                    style={({ pressed }) => [styles.otherFavButton, pressed && styles.pressed]}>
+                    <Text style={styles.otherFavButtonText}>Choose another favourite</Text>
+                  </Pressable>
+                ) : otherFavourites.length === 0 ? (
+                  <Text style={styles.noMoreFavsText}>All your favourites are already listed above.</Text>
+                ) : (
+                  otherFavourites.map((fav) => {
+                    const selected = selectedTemplateId === fav.templateId;
+                    return (
+                      <Pressable
+                        key={fav.templateId}
+                        accessibilityRole="button"
+                        onPress={() => setSelectedTemplateId(fav.templateId)}
+                        style={[styles.templateOption, selected && styles.templateOptionSelected]}>
+                        <View style={styles.templateOptionHeader}>
+                          <Text style={styles.templateOptionName}>{fav.template.name}</Text>
+                        </View>
+                        {fav.template.description ? (
+                          <Text style={styles.templateOptionDesc} numberOfLines={2}>
+                            {fav.template.description}
+                          </Text>
+                        ) : null}
+                      </Pressable>
+                    );
+                  })
+                )}
+              </ScrollView>
+            )}
+
+            {!isGenerating ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={!selectedTemplateId}
+                onPress={() => void handleGenerateReport()}
+                style={({ pressed }) => [
+                  styles.primaryButton,
+                  pressed && styles.pressed,
+                  !selectedTemplateId && styles.disabled,
+                ]}>
+                <Text style={styles.primaryButtonText}>Generate</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -500,17 +701,93 @@ const styles = StyleSheet.create({
   metaTime: { color: COLORS.muted, fontSize: 11, marginLeft: 'auto' },
   caretakerText: { color: COLORS.text, fontSize: 15, lineHeight: 22 },
   otherText: { color: COLORS.muted, fontSize: 13, lineHeight: 18 },
-  reportFooter: { marginTop: 12 },
-  reportButtonDisabled: {
+  reportFooter: { marginTop: 12, gap: 10 },
+  privacyBanner: {
+    backgroundColor: COLORS.warningBackground,
+    borderWidth: 1,
+    borderColor: COLORS.warningBorder,
+    borderRadius: 12,
+    padding: 12,
+  },
+  privacyBannerText: { color: COLORS.warningText, fontSize: 13, fontWeight: '700', lineHeight: 19 },
+  reportButton: {
     minHeight: 56,
     borderRadius: 15,
-    backgroundColor: '#DDE9E7',
+    backgroundColor: COLORS.teal,
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 10,
   },
-  reportButtonText: { color: '#6E8584', fontSize: 15, fontWeight: '800' },
-  reportComingSoon: { color: '#6E8584', fontSize: 11, fontWeight: '700', marginTop: 2 },
+  reportButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(23,58,58,0.42)',
+    justifyContent: 'flex-end',
+  },
+  sheetCard: {
+    backgroundColor: COLORS.surface,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    paddingBottom: 28,
+    maxHeight: '80%',
+    gap: 12,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  sheetTitle: { color: COLORS.text, fontSize: 20, fontWeight: '800' },
+  sheetClose: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 6 },
+  sheetList: { flexGrow: 0 },
+  sheetListContent: { gap: 10, paddingVertical: 4 },
+  templateOption: {
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: '#F7FAF9',
+    padding: 14,
+    gap: 4,
+    minHeight: 56,
+  },
+  templateOptionSelected: {
+    borderColor: COLORS.teal,
+    backgroundColor: '#EAF5F3',
+  },
+  templateOptionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  templateOptionName: { color: COLORS.text, fontSize: 15, fontWeight: '800', flex: 1 },
+  confidenceBadge: {
+    color: COLORS.teal,
+    fontSize: 13,
+    fontWeight: '800',
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    overflow: 'hidden',
+  },
+  templateOptionDesc: { color: COLORS.muted, fontSize: 13, lineHeight: 18 },
+  otherFavButton: {
+    minHeight: 48,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.teal,
+    backgroundColor: COLORS.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+  },
+  otherFavButtonText: { color: COLORS.teal, fontSize: 14, fontWeight: '800' },
+  noMoreFavsText: { color: COLORS.muted, fontSize: 13, textAlign: 'center', paddingVertical: 8 },
+  generatingBox: { alignItems: 'center', justifyContent: 'center', paddingVertical: 28, gap: 12 },
+  generatingTitle: { color: COLORS.text, fontSize: 18, fontWeight: '800' },
+  generatingHint: { color: COLORS.muted, fontSize: 13, lineHeight: 19, textAlign: 'center' },
   centerState: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 },
   loadingText: { color: COLORS.muted, fontSize: 14 },
   emptyTitle: { color: COLORS.text, fontSize: 17, fontWeight: '800', textAlign: 'center' },

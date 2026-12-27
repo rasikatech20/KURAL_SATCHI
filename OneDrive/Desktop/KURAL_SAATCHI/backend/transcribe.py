@@ -33,6 +33,7 @@ async def _call_deepgram(audio_bytes: bytes, content_type: str, model: str) -> h
         "smart_format": "true",
         "utterances": "true",
         "language": "en",
+        "mip_opt_out": "true",
     }
     headers = {
         "Authorization": f"Token {config.DEEPGRAM_API_KEY}", #sending deepgram's API to authenticate teh request

@@ -19,6 +19,7 @@ import {
   type Patient,
 } from '../../../lib/patientsStore';
 import { listRecordings, type Recording } from '../../../lib/recordingsStore';
+import { listReports, type ReportSummary } from '../../../lib/reportsStore';
 
 const COLORS = {
   background: '#F6FAF9',
@@ -52,13 +53,27 @@ function formatRecordingDate(iso: string): string {
   });
 }
 
+function formatTimeLeft(iso: string): string {
+  const createdMs = new Date(iso).getTime();
+  if (Number.isNaN(createdMs)) return 'Auto-deletes in 24h';
+  const remainingMs = createdMs + 24 * 60 * 60 * 1000 - Date.now();
+  if (remainingMs <= 0) return 'Expires soon';
+  const totalMinutes = Math.ceil(remainingMs / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  if (hours >= 1) return `${hours}h ${mins}m left before auto-delete`;
+  return `${mins}m left before auto-delete`;
+}
+
 export default function PatientFolderScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [patient, setPatient] = useState<Patient | null>(null);
   const [recordings, setRecordings] = useState<Recording[]>([]);
+  const [reports, setReports] = useState<ReportSummary[]>([]);
   const [transcribingId, setTranscribingId] = useState<string | null>(null);
   const [recordingError, setRecordingError] = useState('');
+  const [reportsError, setReportsError] = useState('');
   const [detailsOpen, setDetailsOpen] = useState(true);
   const [dischargeVisible, setDischargeVisible] = useState(false);
   const [confirmVisible, setConfirmVisible] = useState(false);
@@ -72,6 +87,7 @@ export default function PatientFolderScreen() {
     if (!patientId) {
       setPatient(null);
       setRecordings([]);
+      setReports([]);
       return () => { active = false; };
     }
     void getPatient(patientId)
@@ -82,6 +98,18 @@ export default function PatientFolderScreen() {
         if (active) {
           setPatient(null);
           setErrorMessage(error instanceof Error ? error.message : 'Unable to load patient.');
+        }
+      });
+    void listReports(patientId)
+      .then((loadedReports) => {
+        if (active) {
+          setReports(loadedReports);
+          setReportsError('');
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setReportsError(error instanceof Error ? error.message : 'Unable to load reports.');
         }
       });
     void listRecordings(patientId)
@@ -114,6 +142,8 @@ export default function PatientFolderScreen() {
   }
 
   const recovered = patient.status === 'recovered';
+  const reportedRecordingIds = new Set(reports.map((r) => r.recordingId));
+  const pendingRecordings = recordings.filter((rec) => !reportedRecordingIds.has(rec.id));
 
   const openDischargeForm = () => {
     setDischargeDate(today());
@@ -238,15 +268,15 @@ export default function PatientFolderScreen() {
           </View>
 
           <View style={styles.sectionCard}>
-            <Text style={styles.sectionTitle}>Recordings</Text>
+            <Text style={styles.sectionTitle}>Pending recordings</Text>
             {recordingError ? <Text style={styles.modalError}>{recordingError}</Text> : null}
-            {recordings.length === 0 ? (
+            {pendingRecordings.length === 0 ? (
               <View style={styles.reportsEmpty}>
-                <Text style={styles.reportEmptyText}>No recordings yet.</Text>
+                <Text style={styles.reportEmptyText}>No pending recordings.</Text>
               </View>
             ) : (
               <View style={styles.reportsList}>
-                {recordings.map((rec) => {
+                {pendingRecordings.map((rec) => {
                   const isTranscribing = transcribingId === rec.id;
                   return (
                     <Pressable
@@ -267,7 +297,9 @@ export default function PatientFolderScreen() {
                           {rec.hasTranscript ? 'Transcribed' : 'Not transcribed'}
                         </Text>
                       </View>
-                      <Text style={styles.reportTemplate}>Duration: {formatDuration(rec.durationSeconds)}</Text>
+                      <Text style={styles.reportTemplate}>
+                        Duration: {formatDuration(rec.durationSeconds)} • {formatTimeLeft(rec.createdAt)}
+                      </Text>
                       <Text style={styles.reportDate}>
                         {rec.hasTranscript
                           ? 'Tap to open transcript'
@@ -284,23 +316,28 @@ export default function PatientFolderScreen() {
 
           <View style={styles.sectionCard}>
             <Text style={styles.sectionTitle}>Reports</Text>
-            {patient.reports.length === 0 ? (
+            {reportsError ? <Text style={styles.modalError}>{reportsError}</Text> : null}
+            {reports.length === 0 ? (
               <View style={styles.reportsEmpty}>
                 <Text style={styles.reportEmptyText}>No reports yet. Record a counselling session to create one.</Text>
               </View>
             ) : (
               <View style={styles.reportsList}>
-                {patient.reports.map((report, index) => (
-                  <View key={report.id} style={styles.reportCard}>
+                {reports.map((report) => (
+                  <Pressable
+                    key={report.id}
+                    accessibilityRole="button"
+                    onPress={() => router.push(`/report/${report.id}` as never)}
+                    style={({ pressed }) => [styles.reportCard, pressed && styles.pressed]}>
                     <View style={styles.reportHeader}>
-                      <Text style={styles.reportTitle}>Report #{index + 1}</Text>
-                      <Text style={[styles.reportBadge, report.verified ? styles.verified : styles.unverified]}>
-                        {report.verified ? '🟢 VERIFIED' : '🔴 UNVERIFIED'}
+                      <Text style={styles.reportTitle}>Report #{report.reportNo}</Text>
+                      <Text style={[styles.reportBadge, report.status === 'verified' ? styles.verified : styles.unverified]}>
+                        {report.status === 'verified' ? '🟢 VERIFIED' : '🔴 UNVERIFIED'}
                       </Text>
                     </View>
                     <Text style={styles.reportTemplate}>{report.templateName}</Text>
-                    <Text style={styles.reportDate}>{report.date}</Text>
-                  </View>
+                    <Text style={styles.reportDate}>{formatRecordingDate(report.createdAt)}</Text>
+                  </Pressable>
                 ))}
               </View>
             )}

@@ -21,8 +21,22 @@ import {
   useAudioRecorderState,
 } from 'expo-audio';
 
+import { File } from 'expo-file-system';
+
 import { transcribeRecording } from '../../../lib/api';
 import { uploadRecording, type Recording } from '../../../lib/recordingsStore';
+
+function deleteLocalAudio(uri: string | null) {
+  if (!uri || Platform.OS === 'web') return;
+  try {
+    const file = new File(uri);
+    if (file.exists) {
+      file.delete();
+    }
+  } catch {
+    // Best-effort cleanup so a missing file never blocks the user.
+  }
+}
 
 const COLORS = {
   background: '#F6FAF9',
@@ -237,6 +251,7 @@ export default function RecordSessionScreen() {
   };
 
   const discardRecording = () => {
+    deleteLocalAudio(recordedUri);
     setConfirmSaveVisible(false);
     setRecordedUri(null);
     setUploadedRecording(null);
@@ -272,6 +287,8 @@ export default function RecordSessionScreen() {
     setPhase('uploading');
     try {
       const saved = await uploadRecording(resolvedPatientId, recordedUri, savedDurationSeconds);
+      deleteLocalAudio(recordedUri);
+      setRecordedUri(null);
       setUploadedRecording(saved);
       await runTranscription(saved.id);
     } catch (error) {

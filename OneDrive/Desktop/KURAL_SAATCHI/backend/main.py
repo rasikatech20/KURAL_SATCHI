@@ -1,6 +1,10 @@
-"""FastAPI backend for Kural Satchi recording transcription and speaker labeling."""
+"""FastAPI backend for Kural Satchi recording transcription, speaker labeling, and reports."""
 
+import asyncio
 import hashlib
+import json
+import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
@@ -9,7 +13,7 @@ from pydantic import BaseModel
 
 import config
 from auth import get_current_doctor_id
-from llm import detect_roles
+from llm import detect_roles, map_segments, rank_templates
 from supabase_client import supabase
 from transcribe import build_segments, transcribe_audio
 
@@ -27,6 +31,15 @@ app.add_middleware(
 
 class TranscribeRequest(BaseModel):
     recording_id: str
+
+
+class SuggestTemplateRequest(BaseModel):
+    recording_id: str
+
+
+class GenerateReportRequest(BaseModel):
+    recording_id: str
+    template_id: str
 
 
 def _content_type_from_path(storage_path: str) -> str:
@@ -78,6 +91,270 @@ def _build_response(
     }
 
 
+NEGATION_WORDS = {
+    "not",
+    "no",
+    "never",
+    "without",
+    "don't",
+    "can't",
+    "won't",
+    "isn't",
+    "doesn't",
+    "didn't",
+    "wasn't",
+    "aren't",
+    "cannot",
+    "nothing",
+    "none",
+}
+
+
+def _normalize_word(word: str) -> str:
+    """Lowercase, convert curly apostrophes to straight, and strip punctuation."""
+    normalized = word.replace("\u2019", "'").replace("\u2018", "'").lower()
+    return re.sub(r"^[^\w']+|[^\w']+$", "", normalized)
+
+
+def verify_keyword_phrase(
+    segment_text: str,
+    phrase: str,
+    segment_id: str,
+) -> dict[str, Any]:
+    """Verify an LLM keyword phrase against the original segment text.
+
+    Rebuilds displayed text strictly from original segment tokens in order.
+    Falls back to the full segment text if any phrase word cannot be matched in order.
+    Ensures nearby negations (inside the span or right before the first match) are kept.
+    """
+    tokens = segment_text.split()
+    if not tokens:
+        return {
+            "text": "",
+            "segment_id": segment_id,
+            "word_indices": [],
+            "full_text": segment_text,
+        }
+
+    norm_tokens = [_normalize_word(tok) for tok in tokens]
+    phrase_words = [_normalize_word(w) for w in (phrase or "").split()]
+    phrase_words = [w for w in phrase_words if w]
+
+    def full_fallback() -> dict[str, Any]:
+        return {
+            "text": segment_text,
+            "segment_id": segment_id,
+            "word_indices": list(range(len(tokens))),
+            "full_text": segment_text,
+        }
+
+    if not phrase_words:
+        return full_fallback()
+
+    matched_indices: list[int] = []
+    search_start = 0
+    for pw in phrase_words:
+        found_idx: int | None = None
+        for idx in range(search_start, len(norm_tokens)):
+            if norm_tokens[idx] == pw:
+                found_idx = idx
+                break
+        if found_idx is None:
+            return full_fallback()
+        matched_indices.append(found_idx)
+        search_start = found_idx + 1
+
+    # Negation guard: include any negation inside [first, last] or right before first.
+    first_idx = matched_indices[0]
+    last_idx = matched_indices[-1]
+    index_set = set(matched_indices)
+    if first_idx > 0 and norm_tokens[first_idx - 1] in NEGATION_WORDS:
+        index_set.add(first_idx - 1)
+    for idx in range(first_idx, last_idx + 1):
+        if norm_tokens[idx] in NEGATION_WORDS:
+            index_set.add(idx)
+
+    final_indices = sorted(index_set)
+    parts: list[str] = []
+    for pos, idx in enumerate(final_indices):
+        if pos > 0:
+            prev_idx = final_indices[pos - 1]
+            parts.append(" " if idx == prev_idx + 1 else " \u2026 ")
+        parts.append(tokens[idx])
+
+    return {
+        "text": "".join(parts),
+        "segment_id": segment_id,
+        "word_indices": final_indices,
+        "full_text": segment_text,
+    }
+
+
+def _resolve_line_role_and_label(
+    seg: dict[str, Any],
+    speaker_map: dict[str, Any],
+) -> tuple[str, str]:
+    """Resolve role and label for a single transcript segment.
+
+    Segment-level overrides (segment_roles / segment_labels) take precedence over
+    speaker-level maps (types / labels).
+    """
+    seg_id = str(seg.get("id", ""))
+    spk_key = str(seg.get("speaker", 0))
+
+    seg_roles = speaker_map.get("segment_roles") or {}
+    types_map = speaker_map.get("types") or {}
+    role = seg_roles.get(seg_id) or types_map.get(spk_key) or "other"
+    if role not in ("doctor", "caretaker", "other"):
+        role = "other"
+
+    seg_labels = speaker_map.get("segment_labels") or {}
+    labels_map = speaker_map.get("labels") or {}
+    default_label = (
+        "Doctor" if role == "doctor" else "Caretaker" if role == "caretaker" else "Other"
+    )
+    label = seg_labels.get(seg_id) or labels_map.get(spk_key) or default_label
+    return role, label
+
+
+def _build_transcript_lines(
+    segments: list[dict[str, Any]],
+    speaker_map: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Build ordered lines excluding 'other' voices."""
+    lines: list[dict[str, Any]] = []
+    for index, seg in enumerate(segments):
+        role, label = _resolve_line_role_and_label(seg, speaker_map)
+        if role == "other":
+            continue
+        lines.append(
+            {
+                "id": str(seg.get("id", "")),
+                "order": index,
+                "role": role,
+                "label": label,
+                "text": str(seg.get("text", "")),
+            }
+        )
+    return lines
+
+
+def _purge_recording(recording_id: str, storage_path: str | None) -> bool:
+    """Delete audio file first, then the recordings row (cascades to transcript & assignments).
+
+    Never raises; logs IDs only on failure.
+    """
+    ok = True
+    if storage_path:
+        try:
+            supabase.storage.from_("recordings").remove([storage_path])
+        except Exception:
+            ok = False
+            print(f"[purge error] storage delete failed for recording_id={recording_id}")
+
+    try:
+        supabase.table("recordings").delete().eq("id", recording_id).execute()
+    except Exception:
+        ok = False
+        print(f"[purge error] row delete failed for recording_id={recording_id}")
+
+    return ok
+
+
+def _cleanup_stale_recordings() -> None:
+    """Delete recordings older than 24 hours that have no report. Logs counts only."""
+    try:
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+        stale_res = (
+            supabase.table("recordings")
+            .select("id, storage_path")
+            .lt("created_at", cutoff)
+            .limit(20)
+            .execute()
+        )
+        stale_rows = stale_res.data or []
+        if not stale_rows:
+            return
+
+        stale_ids = [str(row["id"]) for row in stale_rows]
+        reports_res = (
+            supabase.table("reports")
+            .select("recording_id")
+            .in_("recording_id", stale_ids)
+            .execute()
+        )
+        reported_ids = {str(r["recording_id"]) for r in (reports_res.data or [])}
+
+        deleted_count = 0
+        failed_count = 0
+        for row in stale_rows:
+            rec_id = str(row["id"])
+            if rec_id in reported_ids:
+                continue
+            if _purge_recording(rec_id, row.get("storage_path")):
+                deleted_count += 1
+            else:
+                failed_count += 1
+
+        if deleted_count or failed_count:
+            print(f"[stale cleanup] deleted={deleted_count} failed={failed_count}")
+    except Exception:
+        print("[stale cleanup] skipped due to error")
+
+
+def _load_own_recording(recording_id: str, doctor_id: str) -> dict[str, Any]:
+    rec_res = (
+        supabase.table("recordings")
+        .select("id, patient_id, doctor_id, storage_path, duration_seconds, created_at")
+        .eq("id", recording_id)
+        .eq("doctor_id", doctor_id)
+        .limit(1)
+        .execute()
+    )
+    rows = rec_res.data or []
+    if not rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recording not found.",
+        )
+    return rows[0]
+
+
+def _load_transcript_for_recording(recording_id: str, doctor_id: str) -> dict[str, Any]:
+    tx_res = (
+        supabase.table("transcripts")
+        .select("id, recording_id, doctor_id, provider, model, audio_sha256, segments")
+        .eq("recording_id", recording_id)
+        .eq("doctor_id", doctor_id)
+        .limit(1)
+        .execute()
+    )
+    rows = tx_res.data or []
+    if not rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Transcript not found for this recording.",
+        )
+    return rows[0]
+
+
+def _load_doctor_favourite_templates(doctor_id: str) -> list[dict[str, Any]]:
+    fav_res = (
+        supabase.table("favourites")
+        .select("template_id, templates(id, name, description, fields, is_builtin, usage_count)")
+        .eq("doctor_id", doctor_id)
+        .execute()
+    )
+    templates: list[dict[str, Any]] = []
+    for row in fav_res.data or []:
+        tpl = row.get("templates")
+        if isinstance(tpl, list):
+            tpl = tpl[0] if tpl else None
+        if isinstance(tpl, dict) and tpl.get("id"):
+            templates.append(tpl)
+    return templates
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -88,22 +365,10 @@ async def transcribe_recording(
     body: TranscribeRequest,
     doctor_id: str = Depends(get_current_doctor_id),
 ) -> dict[str, Any]:
+    await asyncio.to_thread(_cleanup_stale_recordings)
+
     # 1. Load the recording and ensure it belongs to this doctor.
-    rec_res = (
-        supabase.table("recordings")
-        .select("id, patient_id, doctor_id, storage_path, duration_seconds")
-        .eq("id", body.recording_id)
-        .eq("doctor_id", doctor_id)
-        .limit(1)
-        .execute()
-    )
-    recordings = rec_res.data or []
-    if not recordings:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Recording not found.",
-        )
-    recording = recordings[0]
+    recording = _load_own_recording(body.recording_id, doctor_id)
 
     # 2. If a transcript already exists, return it without calling Deepgram again.
     existing_res = (
@@ -192,6 +457,414 @@ async def transcribe_recording(
         assignment = None
 
     return _build_response(transcript_row, assignment)
+
+
+@app.post("/suggest-template")
+def suggest_template(
+    body: SuggestTemplateRequest,
+    doctor_id: str = Depends(get_current_doctor_id),
+) -> list[dict[str, Any]]:
+    _cleanup_stale_recordings()
+
+    recording = _load_own_recording(body.recording_id, doctor_id)
+    transcript = _load_transcript_for_recording(recording["id"], doctor_id)
+    assignment = _latest_speaker_assignment(transcript["id"])
+    speaker_map = (assignment or {}).get("speaker_map") or {"labels": {}, "types": {}}
+
+    favourites = _load_doctor_favourite_templates(doctor_id)
+    if not favourites:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Add at least one favourite template",
+        )
+
+    segments = transcript.get("segments") or []
+    lines = _build_transcript_lines(segments, speaker_map)
+    if not lines:
+        return [
+            {
+                "template_id": str(t["id"]),
+                "name": str(t.get("name", "")),
+                "description": str(t.get("description") or ""),
+                "confidence": 0.0,
+            }
+            for t in favourites[:3]
+        ]
+
+    try:
+        ranked = rank_templates(lines, favourites)
+    except Exception:
+        print(f"[suggest-template error] recording_id={recording['id']}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not suggest templates right now. Please try again.",
+        )
+
+    by_id = {str(t["id"]): t for t in favourites}
+    suggestions: list[dict[str, Any]] = []
+    for item in ranked:
+        tpl = by_id.get(item["template_id"])
+        if not tpl:
+            continue
+        suggestions.append(
+            {
+                "template_id": str(tpl["id"]),
+                "name": str(tpl.get("name", "")),
+                "description": str(tpl.get("description") or ""),
+                "confidence": item["confidence"],
+            }
+        )
+
+    # Guarantee at least the first favourite if the model returned nothing valid.
+    if not suggestions:
+        first = favourites[0]
+        suggestions.append(
+            {
+                "template_id": str(first["id"]),
+                "name": str(first.get("name", "")),
+                "description": str(first.get("description") or ""),
+                "confidence": 0.0,
+            }
+        )
+
+    return suggestions
+
+
+@app.post("/generate-report")
+def generate_report(
+    body: GenerateReportRequest,
+    doctor_id: str = Depends(get_current_doctor_id),
+) -> dict[str, Any]:
+    _cleanup_stale_recordings()
+
+    # 1. Idempotency: return existing report if already generated for this recording_id.
+    existing_res = (
+        supabase.table("reports")
+        .select("*")
+        .eq("recording_id", body.recording_id)
+        .eq("doctor_id", doctor_id)
+        .limit(1)
+        .execute()
+    )
+    if existing_res.data:
+        return existing_res.data[0]
+
+    # 2. Load recording, transcript, speaker map.
+    recording = _load_own_recording(body.recording_id, doctor_id)
+    transcript = _load_transcript_for_recording(recording["id"], doctor_id)
+    assignment = _latest_speaker_assignment(transcript["id"])
+    if not assignment or not assignment.get("speaker_map"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please check the speaker labels first.",
+        )
+    speaker_map = assignment["speaker_map"]
+
+    # 3. Validate template is either a favourite of this doctor or built-in.
+    tpl_res = (
+        supabase.table("templates")
+        .select("id, name, description, fields, is_builtin, usage_count")
+        .eq("id", body.template_id)
+        .limit(1)
+        .execute()
+    )
+    tpl_rows = tpl_res.data or []
+    if not tpl_rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Template not found.",
+        )
+    template = tpl_rows[0]
+
+    favourites = _load_doctor_favourite_templates(doctor_id)
+    fav_ids = {str(t["id"]) for t in favourites}
+    if not template.get("is_builtin") and str(template["id"]) not in fav_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Template must be a favourite or built-in template.",
+        )
+
+    # 4. Build non-'other' lines and ensure there is at least one doctor line.
+    segments = transcript.get("segments") or []
+    lines = _build_transcript_lines(segments, speaker_map)
+    doctor_lines = [ln for ln in lines if ln["role"] == "doctor"]
+    if not doctor_lines:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please check the speaker labels first.",
+        )
+
+    # Optional: capture template_confidence for the selected template when favourites exist.
+    template_confidence: float | None = None
+    if favourites and str(template["id"]) in fav_ids:
+        try:
+            ranked = rank_templates(lines, favourites)
+            for item in ranked:
+                if item["template_id"] == str(template["id"]):
+                    template_confidence = item["confidence"]
+                    break
+        except Exception:
+            template_confidence = None
+
+    # 5. Ask Gemini to return ONLY segment IDs for sections & queries.
+    raw_fields = [
+        {
+            "heading": str(f.get("heading", "")).strip(),
+            "hint": str(f.get("hint", "")).strip(),
+        }
+        for f in (template.get("fields") or [])
+        if isinstance(f, dict) and str(f.get("heading", "")).strip()
+    ]
+
+    try:
+        mapping = map_segments(lines, raw_fields)
+    except Exception:
+        print(f"[generate-report map error] recording_id={recording['id']}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not map the transcript to the template. Please try again.",
+        )
+
+    # 6. Validate strictly in code and build ALL text strictly from original segments.
+    line_by_id: dict[str, dict[str, Any]] = {ln["id"]: ln for ln in lines}
+    raw_text_by_id: dict[str, str] = {
+        str(seg.get("id", "")): str(seg.get("text", "")) for seg in segments
+    }
+
+    def ordered_unique_ids(ids: list[Any], required_role: str) -> list[str]:
+        seen: set[str] = set()
+        valid: list[str] = []
+        for raw_id in ids:
+            sid = str(raw_id).strip()
+            if sid in seen:
+                continue
+            line = line_by_id.get(sid)
+            if not line or line["role"] != required_role:
+                continue
+            seen.add(sid)
+            valid.append(sid)
+        valid.sort(key=lambda sid: line_by_id[sid]["order"])
+        return valid
+
+    def join_exact_text(ids: list[str]) -> str:
+        pieces: list[str] = []
+        for sid in ids:
+            piece = line_by_id[sid]["text"]
+            assert piece == raw_text_by_id[sid], "Segment text mismatch"
+            pieces.append(piece)
+        return " ".join(pieces)
+
+    def unique_speakers_for_ids(ids: list[str]) -> list[str]:
+        labels: list[str] = []
+        for sid in ids:
+            lbl = line_by_id[sid]["label"]
+            if lbl not in labels:
+                labels.append(lbl)
+        return labels
+
+    # Index Gemini's returned sections by exact heading string.
+    llm_sections_by_heading: dict[str, list[Any]] = {}
+    for sec in mapping.get("sections") or []:
+        if not isinstance(sec, dict):
+            continue
+        heading = str(sec.get("heading", "")).strip()
+        if heading and heading not in llm_sections_by_heading:
+            llm_sections_by_heading[heading] = sec.get("points") or []
+
+    used_section_doctor_ids: set[str] = set()
+    used_any_doctor_ids: set[str] = set()
+    sections_out: list[dict[str, Any]] = []
+    for field in raw_fields:
+        heading = field["heading"]
+        hint = field["hint"]
+        raw_points = llm_sections_by_heading.get(heading, [])
+
+        verified_points: list[dict[str, Any]] = []
+        seen_in_section: set[str] = set()
+        for pt in raw_points:
+            if not isinstance(pt, dict):
+                continue
+            sid = str(pt.get("segment_id", "")).strip()
+            if sid in seen_in_section or sid in used_section_doctor_ids:
+                continue
+            line = line_by_id.get(sid)
+            if not line or line["role"] != "doctor":
+                continue
+            seen_in_section.add(sid)
+            phrase = str(pt.get("phrase", "")).strip()
+            verified = verify_keyword_phrase(line["text"], phrase, sid)
+            assert verified["full_text"] == raw_text_by_id[sid], "Segment text mismatch"
+            verified_points.append(verified)
+
+        verified_points.sort(key=lambda p: line_by_id[p["segment_id"]]["order"])
+        cleaned_ids = [p["segment_id"] for p in verified_points]
+        used_section_doctor_ids.update(cleaned_ids)
+        used_any_doctor_ids.update(cleaned_ids)
+
+        sections_out.append(
+            {
+                "heading": heading,
+                "hint": hint,
+                "segment_ids": cleaned_ids,
+                "points": verified_points,
+                "text": join_exact_text(cleaned_ids),
+                "speakers": unique_speakers_for_ids(cleaned_ids),
+                "discussed": len(cleaned_ids) > 0,
+            }
+        )
+
+    queries_out: list[dict[str, Any]] = []
+    seen_q_signatures: set[tuple[str, ...]] = set()
+    for q in mapping.get("queries") or []:
+        if not isinstance(q, dict):
+            continue
+        q_ids = ordered_unique_ids(q.get("q_ids") or [], "caretaker")
+        if not q_ids:
+            continue
+        sig = tuple(q_ids)
+        if sig in seen_q_signatures:
+            continue
+        seen_q_signatures.add(sig)
+
+        raw_answer_points = q.get("answer_points") or []
+        answer_points: list[dict[str, Any]] = []
+        seen_answer_ids: set[str] = set()
+        for pt in raw_answer_points:
+            if not isinstance(pt, dict):
+                continue
+            sid = str(pt.get("segment_id", "")).strip()
+            if sid in seen_answer_ids:
+                continue
+            line = line_by_id.get(sid)
+            if not line or line["role"] != "doctor":
+                continue
+            seen_answer_ids.add(sid)
+            phrase = str(pt.get("phrase", "")).strip()
+            verified = verify_keyword_phrase(line["text"], phrase, sid)
+            assert verified["full_text"] == raw_text_by_id[sid], "Segment text mismatch"
+            answer_points.append(verified)
+
+        answer_points.sort(key=lambda p: line_by_id[p["segment_id"]]["order"])
+        a_ids = [p["segment_id"] for p in answer_points]
+        used_any_doctor_ids.update(a_ids)
+
+        queries_out.append(
+            {
+                "question": join_exact_text(q_ids),
+                "q_ids": q_ids,
+                "asked_by": unique_speakers_for_ids(q_ids),
+                "answer": join_exact_text(a_ids),
+                "answer_points": answer_points,
+                "a_ids": a_ids,
+                "answered_by": unique_speakers_for_ids(a_ids),
+                "unanswered": len(a_ids) == 0,
+            }
+        )
+
+    # Every doctor line not used in any section point or query answer, in transcript order.
+    other_statements: list[dict[str, Any]] = []
+    for ln in doctor_lines:
+        if ln["id"] in used_any_doctor_ids:
+            continue
+        assert ln["text"] == raw_text_by_id[ln["id"]], "Segment text mismatch"
+        other_statements.append(
+            {
+                "segment_id": ln["id"],
+                "label": ln["label"],
+                "text": ln["text"],
+            }
+        )
+
+    generated_at = datetime.now(timezone.utc).isoformat()
+    content: dict[str, Any] = {
+        "template": {
+            "id": str(template["id"]),
+            "name": str(template.get("name", "")),
+        },
+        "sections": sections_out,
+        "queries": queries_out,
+        "other_statements": other_statements,
+        "model": config.GEMINI_MODEL,
+        "generated_at": generated_at,
+    }
+    canonical_json = json.dumps(content, sort_keys=True, separators=(",", ":"))
+    content_sha256 = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+
+    # Build the complete conversation transcript (doctor, caretaker, and other) stored with the report.
+    transcript_segments_out: list[dict[str, Any]] = []
+    for seg in segments:
+        role, label = _resolve_line_role_and_label(seg, speaker_map)
+        exact_text = str(seg.get("text", ""))
+        transcript_segments_out.append(
+            {
+                "id": str(seg.get("id", "")),
+                "start": seg.get("start", 0),
+                "end": seg.get("end", 0),
+                "text": exact_text,
+                "role": role,
+                "label": label,
+            }
+        )
+
+    full_transcript: dict[str, Any] = {
+        "segments": transcript_segments_out,
+        "speaker_map": speaker_map,
+        "model": str(transcript.get("model") or ""),
+    }
+    canonical_transcript_json = json.dumps(
+        full_transcript, sort_keys=True, separators=(",", ":")
+    )
+    transcript_sha256 = hashlib.sha256(
+        canonical_transcript_json.encode("utf-8")
+    ).hexdigest()
+
+    # 7. Compute next report_no for this patient.
+    max_res = (
+        supabase.table("reports")
+        .select("report_no")
+        .eq("patient_id", recording["patient_id"])
+        .order("report_no", desc=True)
+        .limit(1)
+        .execute()
+    )
+    max_rows = max_res.data or []
+    next_report_no = int(max_rows[0]["report_no"]) + 1 if max_rows else 1
+
+    # 8. Insert permanent report (including full transcript before purging).
+    insert_payload: dict[str, Any] = {
+        "patient_id": recording["patient_id"],
+        "doctor_id": doctor_id,
+        "template_id": template["id"],
+        "recording_id": recording["id"],
+        "transcript_id": transcript["id"],
+        "report_no": next_report_no,
+        "content": content,
+        "content_sha256": content_sha256,
+        "transcript": full_transcript,
+        "transcript_sha256": transcript_sha256,
+        "audio_sha256": transcript.get("audio_sha256", ""),
+        "duration_seconds": int(recording.get("duration_seconds") or 0),
+        "template_confidence": template_confidence,
+        "status": "unverified",
+    }
+    report_res = supabase.table("reports").insert(insert_payload).execute()
+    if not report_res.data:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to save report.",
+        )
+    report_row = report_res.data[0]
+
+    # 9. Increment template usage count (best-effort).
+    try:
+        supabase.rpc("increment_template_usage", {"tid": str(template["id"])}).execute()
+    except Exception:
+        print(f"[template usage error] template_id={template['id']}")
+
+    # 10. Privacy purge: ONLY after report insert succeeds.
+    _purge_recording(str(recording["id"]), recording.get("storage_path"))
+
+    return report_row
 
 
 if config.DEV_MODE:
