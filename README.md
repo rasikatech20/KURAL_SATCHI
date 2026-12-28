@@ -213,8 +213,6 @@ The phone and computer must be on the same Wi-Fi.
 ## Current Limitations
 
 - Transcription is set to English only.
-- Doctor identities are self-declared and not checked against a medical register.
-- There are no push notifications for share requests.
 - Access to a shared report cannot be withdrawn after it is accepted.
 - Injury categories and wording still need review by a forensic doctor.
 
@@ -222,7 +220,6 @@ The phone and computer must be on the same Wi-Fi.
 
 - 🗣️ Tamil and other Indian language support
 - ✅ Doctor identity verification
-- 🔔 Push notifications
 - ⚠️ Alert when an important topic was missed during counselling
 
 <div align="center">
