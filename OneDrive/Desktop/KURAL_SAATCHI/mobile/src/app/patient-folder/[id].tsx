@@ -487,6 +487,14 @@ export default function PatientFolderScreen() {
               ) : null}
             </View>
             {reportsError ? <Text style={styles.modalError}>{reportsError}</Text> : null}
+            {reports.some((report) => report.status === 'verified') ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => router.push(`/send-reports/${patient.id}` as never)}
+                style={({ pressed }) => [styles.sendReportsButton, pressed && styles.pressed]}>
+                <Text style={styles.sendReportsText}>Send reports to another doctor</Text>
+              </Pressable>
+            ) : null}
             {reports.length === 0 ? (
               <View style={styles.reportsEmpty}>
                 <Text style={styles.reportEmptyText}>No reports yet. Record a counselling session to create one.</Text>
@@ -780,6 +788,8 @@ const styles = StyleSheet.create({
   daysText: { color: '#176B46', fontSize: 13, fontWeight: '800', marginTop: 8 },
   sectionCard: { backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 16 },
   sectionHeader: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  sendReportsButton: { minHeight: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 12, borderWidth: 1, borderColor: COLORS.teal, marginVertical: 8 },
+  sendReportsText: { color: COLORS.teal, fontSize: 14, fontWeight: '800' },
   sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
   sectionTitle: { color: COLORS.text, fontSize: 18, fontWeight: '800' },
   smallActionBtn: { minHeight: 48, paddingHorizontal: 12, borderRadius: 10, backgroundColor: '#EAF5F3', alignItems: 'center', justifyContent: 'center' },

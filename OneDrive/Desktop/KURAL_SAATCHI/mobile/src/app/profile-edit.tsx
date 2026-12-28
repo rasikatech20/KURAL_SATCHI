@@ -5,6 +5,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { Stack, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { UsernameCard } from '@/components/username-card';
 import { useAuth } from '@/contexts/auth-context';
 import { supabase } from '../../lib/supabase';
 
@@ -268,6 +269,8 @@ export default function ProfileEditScreen() {
                     />
                   </View>
                 </View>
+
+                {session ? <UsernameCard doctorId={session.user.id} /> : null}
 
                 <View style={styles.photoCard}>
                   <Pressable onPress={choosePhoto} accessibilityRole="button" accessibilityLabel="Choose profile photo">

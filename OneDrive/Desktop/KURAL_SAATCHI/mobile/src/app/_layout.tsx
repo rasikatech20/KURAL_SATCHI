@@ -41,6 +41,10 @@ function RootNavigator() {
           <Stack.Screen name="report/[reportId]" />
           <Stack.Screen name="report/[reportId]/edit" />
           <Stack.Screen name="report/[reportId]/verify" />
+          <Stack.Screen name="send-reports/[patientId]" />
+          <Stack.Screen name="shared-reports" />
+          <Stack.Screen name="share-request/[shareId]" />
+          <Stack.Screen name="shared-report/[reportId]" />
           <Stack.Screen name="template-preview/[id]" />
           <Stack.Screen name="template-editor/[id]" />
           <Stack.Screen name="dashboard" />

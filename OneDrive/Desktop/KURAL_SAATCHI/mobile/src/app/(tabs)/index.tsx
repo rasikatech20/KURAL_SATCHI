@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -7,6 +7,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '@/contexts/auth-context';
 import { supabase } from '../../../lib/supabase';
 import { countPatients } from '../../../lib/patientsStore';
+import { countPendingShares, subscribeToShares } from '../../../lib/sharesStore';
 
 type DoctorProfile = {
   full_name: string;
@@ -37,6 +38,31 @@ export default function DashboardScreen() {
   const [reloadAttempt, setReloadAttempt] = useState(0);
   const [currentPatientCount, setCurrentPatientCount] = useState(0);
   const [recoveredPatientCount, setRecoveredPatientCount] = useState(0);
+  const [pendingShareCount, setPendingShareCount] = useState(0);
+  const doctorId = session?.user.id;
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!doctorId) return;
+      let active = true;
+      const refresh = () => {
+        countPendingShares(doctorId)
+          .then((count) => {
+            if (active) setPendingShareCount(count);
+          })
+          .catch(() => {
+            // The Shared reports screen shows the error.
+            if (active) setPendingShareCount(0);
+          });
+      };
+      refresh();
+      const unsubscribe = subscribeToShares(refresh);
+      return () => {
+        active = false;
+        unsubscribe();
+      };
+    }, [doctorId]),
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -131,7 +157,7 @@ export default function DashboardScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
-      <View style={styles.page}>
+      <ScrollView contentContainerStyle={styles.page}>
         <View style={styles.content}>
           <View style={styles.topRow}>
             <View>
@@ -223,21 +249,30 @@ export default function DashboardScreen() {
 
           <Pressable
             accessibilityRole="button"
+            accessibilityLabel={`Shared reports, ${pendingShareCount} new`}
+            onPress={() => router.push('/shared-reports' as never)}
+            style={({ pressed }) => [styles.sharedButton, pressed && styles.pressed]}>
+            <Text style={styles.logoutText}>Shared reports</Text>
+            {pendingShareCount > 0 ? <Text style={styles.sharedBadge}>{pendingShareCount}</Text> : null}
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
             disabled={isLoggingOut}
             onPress={handleLogout}
             style={({ pressed }) => [styles.logoutButton, pressed && styles.pressed, isLoggingOut && styles.disabled]}>
             {isLoggingOut ? <ActivityIndicator color={COLORS.teal} /> : <Text style={styles.logoutText}>Log out</Text>}
           </Pressable>
         </View>
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: COLORS.background },
-  page: { flex: 1, paddingHorizontal: 22, paddingVertical: 12 },
-  content: { flex: 1, width: '100%', maxWidth: 520, alignSelf: 'center', justifyContent: 'space-between', gap: 8 },
+  page: { flexGrow: 1, paddingHorizontal: 22, paddingVertical: 12 },
+  content: { flexGrow: 1, width: '100%', maxWidth: 520, alignSelf: 'center', justifyContent: 'space-between', gap: 8 },
   topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   eyebrow: { color: COLORS.teal, fontSize: 14, fontWeight: '800' },
   heading: { color: COLORS.text, fontSize: 26, fontWeight: '800', marginTop: 3, letterSpacing: -0.5 },
@@ -271,6 +306,8 @@ const styles = StyleSheet.create({
   mlcButton: { backgroundColor: COLORS.error },
   newPatientButton: { flex: 1, minHeight: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: COLORS.teal },
   newPatientText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+  sharedButton: { minHeight: 46, flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center', borderRadius: 12, borderColor: COLORS.teal, borderWidth: 1, backgroundColor: COLORS.surface },
+  sharedBadge: { minWidth: 24, overflow: 'hidden', borderRadius: 12, backgroundColor: COLORS.error, color: '#FFFFFF', fontSize: 13, lineHeight: 24, fontWeight: '800', textAlign: 'center', paddingHorizontal: 6 },
   logoutButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 12, borderColor: COLORS.border, borderWidth: 1, backgroundColor: COLORS.surface },
   logoutText: { color: COLORS.teal, fontSize: 14, fontWeight: '800' },
   pressed: { opacity: 0.75 },
