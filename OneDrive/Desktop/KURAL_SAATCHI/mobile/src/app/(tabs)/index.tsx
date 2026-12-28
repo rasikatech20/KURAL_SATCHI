@@ -206,12 +206,20 @@ export default function DashboardScreen() {
             </Pressable>
           </View>
 
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => router.push('/new-patient')}
-            style={({ pressed }) => [styles.newPatientButton, pressed && styles.pressed]}>
-            <Text style={styles.newPatientText}>+  New Patient</Text>
-          </Pressable>
+          <View style={styles.newPatientRow}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push('/mlc-triage' as never)}
+              style={({ pressed }) => [styles.newPatientButton, styles.mlcButton, pressed && styles.pressed]}>
+              <Text style={styles.newPatientText}>+  Emergency MLC</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push('/new-patient')}
+              style={({ pressed }) => [styles.newPatientButton, pressed && styles.pressed]}>
+              <Text style={styles.newPatientText}>+  New Patient</Text>
+            </Pressable>
+          </View>
 
           <Pressable
             accessibilityRole="button"
@@ -259,7 +267,9 @@ const styles = StyleSheet.create({
   patientCardIcon: { fontSize: 22, lineHeight: 22, color: COLORS.teal },
   patientCardTitle: { color: COLORS.text, fontSize: 12, fontWeight: '700', textAlign: 'center' },
   patientCount: { color: COLORS.teal, fontSize: 20, fontWeight: '800', textAlign: 'center' },
-  newPatientButton: { minHeight: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: COLORS.teal },
+  newPatientRow: { flexDirection: 'row', gap: 12 },
+  mlcButton: { backgroundColor: COLORS.error },
+  newPatientButton: { flex: 1, minHeight: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: COLORS.teal },
   newPatientText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
   logoutButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 12, borderColor: COLORS.border, borderWidth: 1, backgroundColor: COLORS.surface },
   logoutText: { color: COLORS.teal, fontSize: 14, fontWeight: '800' },

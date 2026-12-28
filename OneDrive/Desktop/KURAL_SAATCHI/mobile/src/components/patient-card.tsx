@@ -25,6 +25,7 @@ export function PatientCard({ patient, onPress }: { patient: Patient; onPress: (
         <View style={styles.identity}>
           <Text style={styles.name}>{patient.name}</Text>
           <Text style={styles.code}>{patient.patientCode}</Text>
+          {patient.mlc ? <Text style={styles.mlcBadge}>MLC</Text> : null}
         </View>
         <View style={[styles.statusBadge, recovered && styles.recoveredBadge]}>
           <Text style={[styles.statusText, recovered && styles.recoveredText]}>
@@ -34,7 +35,7 @@ export function PatientCard({ patient, onPress }: { patient: Patient; onPress: (
       </View>
 
       <View style={styles.metaRow}>
-        <Text style={styles.meta}>{patient.age} yrs • {patient.gender}</Text>
+        <Text style={styles.meta}>{patient.mlc && !patient.age ? 'Age unknown' : `${patient.age} yrs`} • {patient.gender}</Text>
         <Text style={styles.dayText}>{totalDaysInHospital(patient)} days in hospital</Text>
       </View>
 
@@ -66,6 +67,7 @@ const styles = StyleSheet.create({
   identity: { flex: 1 },
   name: { color: COLORS.text, fontSize: 18, fontWeight: '800' },
   code: { color: COLORS.teal, fontSize: 13, fontWeight: '800', marginTop: 3 },
+  mlcBadge: { alignSelf: 'flex-start', overflow: 'hidden', borderRadius: 8, backgroundColor: '#A93232', color: '#FFFFFF', fontSize: 12, fontWeight: '800', paddingHorizontal: 10, paddingVertical: 4, marginTop: 6 },
   statusBadge: { minHeight: 32, alignItems: 'center', justifyContent: 'center', borderRadius: 10, backgroundColor: COLORS.greenBackground, paddingHorizontal: 10 },
   recoveredBadge: { backgroundColor: '#EAF8EF' },
   statusText: { color: COLORS.tealDark, fontSize: 12, fontWeight: '800' },

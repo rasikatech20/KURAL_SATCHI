@@ -201,14 +201,14 @@ export default function NewPatientScreen() {
               <TextInput value={admissionDate} onChangeText={setAdmissionDate} style={styles.input} placeholder="YYYY-MM-DD" placeholderTextColor={COLORS.muted} autoCapitalize="none" />
 
               <Text style={styles.fieldLabel}>Patient location *</Text>
-              <View style={styles.genderRow}>
+              <View style={[styles.genderRow, styles.locationRow]}>
                 {PATIENT_LOCATIONS.map((option) => (
                   <Pressable
                     key={option.value}
                     accessibilityRole="button"
                     accessibilityState={{ selected: location === option.value }}
                     onPress={() => setLocation(option.value)}
-                    style={[styles.genderOption, location === option.value && styles.genderOptionSelected]}>
+                    style={[styles.genderOption, styles.locationOption, location === option.value && styles.genderOptionSelected]}>
                     <Text style={[styles.genderText, styles.locationText, location === option.value && styles.genderTextSelected]}>{option.label}</Text>
                   </Pressable>
                 ))}
@@ -267,6 +267,8 @@ const styles = StyleSheet.create({
   genderOption: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, backgroundColor: '#FBFDFC' },
   genderOptionSelected: { borderColor: COLORS.teal, backgroundColor: '#EAF5F3' },
   genderText: { color: COLORS.muted, fontSize: 14, fontWeight: '700' },
+  locationRow: { flexWrap: 'wrap' },
+  locationOption: { flexGrow: 1, flexShrink: 0, flexBasis: '45%' },
   locationText: { textAlign: 'center' },
   genderTextSelected: { color: COLORS.tealDark },
   metricRow: { flexDirection: 'row', gap: 10 },

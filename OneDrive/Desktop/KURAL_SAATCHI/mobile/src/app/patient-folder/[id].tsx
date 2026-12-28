@@ -11,6 +11,7 @@ import {
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { MlcSection } from '@/components/mlc-section';
 import { transcribeRecording } from '../../../lib/api';
 import {
   createCaretaker,
@@ -298,6 +299,7 @@ export default function PatientFolderScreen() {
             <View style={styles.headerIdentity}>
               <Text style={styles.patientName}>{patient.name}</Text>
               <Text style={styles.patientCode}>{patient.patientCode}</Text>
+              {patient.mlc ? <Text style={styles.mlcBadge}>MLC</Text> : null}
             </View>
             <View style={[styles.statusBadge, recovered && styles.recoveredBadge]}>
               <Text style={[styles.statusText, recovered && styles.recoveredText]}>
@@ -331,6 +333,14 @@ export default function PatientFolderScreen() {
             </View>
           )}
 
+          {patient.mlc ? (
+            <MlcSection
+              mlc={patient.mlc}
+              onChange={(mlc) => setPatient((current) => (current ? { ...current, mlc } : current))}
+              onEditDetails={() => router.push(`/mlc-details/${patient.id}` as never)}
+            />
+          ) : null}
+
           <View style={styles.sectionCard}>
             <Pressable
               accessibilityRole="button"
@@ -344,11 +354,11 @@ export default function PatientFolderScreen() {
               <View style={styles.detailsGrid}>
                 <Detail label="PATIENT ID" value={patient.patientCode} />
                 <Detail label="GENDER" value={patient.gender} />
-                <Detail label="AGE" value={`${patient.age} years`} />
+                <Detail label="AGE" value={patient.mlc && !patient.age ? 'Unknown' : `${patient.age} years`} />
                 <Detail label="HEIGHT" value={patient.heightCm ? `${patient.heightCm} cm` : '—'} />
                 <Detail label="WEIGHT" value={patient.weightKg ? `${patient.weightKg} kg` : '—'} />
-                <Detail label="PHONE" value={patient.phone} />
-                <Detail label="CARETAKER" value={patient.caretakerName} />
+                <Detail label="PHONE" value={patient.phone || '—'} />
+                <Detail label="CARETAKER" value={patient.caretakerName || '—'} />
                 <Detail label="RELATION" value={patient.caretakerRelation || '—'} />
                 <Detail label="BED" value={patient.bedNo} />
                 <Detail label="ADMITTED" value={patient.admissionDate} />
@@ -746,6 +756,7 @@ const styles = StyleSheet.create({
   headerIdentity: { flex: 1 },
   patientName: { color: COLORS.text, fontSize: 23, fontWeight: '800' },
   patientCode: { color: COLORS.teal, fontSize: 13, fontWeight: '800', marginTop: 4 },
+  mlcBadge: { alignSelf: 'flex-start', overflow: 'hidden', borderRadius: 8, backgroundColor: COLORS.error, color: '#FFFFFF', fontSize: 12, fontWeight: '800', paddingHorizontal: 10, paddingVertical: 4, marginTop: 6 },
   statusBadge: { minHeight: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 11, backgroundColor: '#EAF5F3', paddingHorizontal: 11 },
   recoveredBadge: { backgroundColor: '#EAF8EF' },
   statusText: { color: COLORS.tealDark, fontSize: 12, fontWeight: '800' },
@@ -754,8 +765,8 @@ const styles = StyleSheet.create({
   stayInfo: { flex: 1, gap: 4 },
   changeButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 12, borderWidth: 1, borderColor: COLORS.teal, backgroundColor: COLORS.surface, paddingHorizontal: 14 },
   changeButtonText: { color: COLORS.teal, fontSize: 14, fontWeight: '800' },
-  locationRow: { flexDirection: 'row', gap: 8 },
-  locationOption: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, backgroundColor: '#FBFDFC' },
+  locationRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  locationOption: { flexGrow: 1, flexBasis: '45%', minHeight: 48, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, backgroundColor: '#FBFDFC' },
   locationOptionSelected: { borderColor: COLORS.teal, backgroundColor: '#EAF5F3' },
   locationText: { color: COLORS.muted, fontSize: 14, fontWeight: '700', textAlign: 'center' },
   locationTextSelected: { color: COLORS.tealDark },
