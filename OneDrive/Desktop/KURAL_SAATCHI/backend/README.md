@@ -1,4 +1,4 @@
-# Kural Satchi Backend
+# மெய்Care Backend
 
 FastAPI backend for audio transcription (Deepgram) and automatic speaker role detection (Gemini).
 

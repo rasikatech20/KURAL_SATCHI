@@ -1,4 +1,4 @@
-"""FastAPI backend for Kural Satchi recording transcription, speaker labeling, and reports."""
+"""FastAPI backend for மெய்Care recording transcription, speaker labeling, and reports."""
 
 import asyncio
 import hashlib
@@ -20,7 +20,7 @@ from pins import check_pin, hash_pin, validate_new_pin
 from supabase_client import supabase
 from transcribe import build_segments, transcribe_audio
 
-app = FastAPI(title="Kural Satchi Backend", version="0.1.0")
+app = FastAPI(title="மெய்Care Backend", version="0.1.0")
 
 # Open CORS for local development.
 app.add_middleware(

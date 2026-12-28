@@ -1,4 +1,4 @@
-# Kural Satchi
+# மெய்Care
 
 Expo mobile app for doctor account registration and profile access, using Supabase Auth, the `public.doctors` table, and Supabase Storage for profile photos.
 

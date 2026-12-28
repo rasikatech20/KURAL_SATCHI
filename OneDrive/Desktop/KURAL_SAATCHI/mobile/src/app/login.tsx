@@ -1,3 +1,4 @@
+import { Image } from 'expo-image';
 import { Link } from 'expo-router';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
@@ -81,12 +82,12 @@ export default function LoginScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}>
         <View style={styles.content}>
-          <View style={styles.brandRow}>
-            <View style={styles.brandMark}>
-              <Text style={styles.brandMarkText}>KS</Text>
-            </View>
-            <Text style={styles.brandName}>Kural Satchi</Text>
-          </View>
+          <Image
+            source={require('../../assets/images/logo.png')}
+            style={styles.brandLogo}
+            contentFit="contain"
+            accessibilityLabel="மெய்Care"
+          />
           <Text style={styles.tagline}>Every conversation. Faithfully documented.</Text>
 
           <View style={styles.headingBlock}>
@@ -143,7 +144,7 @@ export default function LoginScreen() {
           </View>
 
           <View style={styles.footer}>
-            <Text style={styles.footerText}>New to Kural Satchi?</Text>
+            <Text style={styles.footerText}>New to மெய்Care?</Text>
             <Link href="/signup" asChild>
               <Pressable accessibilityRole="link" hitSlop={8}>
                 <Text style={styles.linkText}>Sign up</Text>
@@ -181,32 +182,13 @@ const styles = StyleSheet.create({
     maxWidth: 440,
     alignSelf: 'center',
   },
-  brandRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  brandMark: {
-    width: 44,
-    height: 44,
-    borderRadius: 15,
-    backgroundColor: COLORS.teal,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  brandMarkText: {
-    color: COLORS.background,
-    fontSize: 15,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
-  brandName: {
-    color: COLORS.text,
-    fontSize: 21,
-    fontWeight: '700',
-    letterSpacing: -0.3,
+  brandLogo: {
+    width: 200,
+    aspectRatio: 1016 / 751,
+    alignSelf: 'center',
   },
   tagline: {
+    textAlign: 'center',
     color: COLORS.muted,
     fontSize: 14,
     marginTop: 10,

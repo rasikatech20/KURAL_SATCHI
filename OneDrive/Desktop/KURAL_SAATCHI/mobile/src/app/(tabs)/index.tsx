@@ -135,7 +135,7 @@ export default function DashboardScreen() {
         <View style={styles.content}>
           <View style={styles.topRow}>
             <View>
-              <Text style={styles.eyebrow}>KURAL SATCHI</Text>
+              <Text style={styles.eyebrow}>மெய்Care</Text>
               <Text style={styles.heading}>Dashboard</Text>
             </View>
             <Pressable
@@ -231,7 +231,7 @@ const styles = StyleSheet.create({
   page: { flex: 1, paddingHorizontal: 22, paddingVertical: 12 },
   content: { flex: 1, width: '100%', maxWidth: 520, alignSelf: 'center', justifyContent: 'space-between', gap: 8 },
   topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  eyebrow: { color: COLORS.teal, fontSize: 10, fontWeight: '800', letterSpacing: 1.5 },
+  eyebrow: { color: COLORS.teal, fontSize: 14, fontWeight: '800' },
   heading: { color: COLORS.text, fontSize: 26, fontWeight: '800', marginTop: 3, letterSpacing: -0.5 },
   editButton: { backgroundColor: '#E7F3F1', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12 },
   editButtonText: { color: COLORS.tealDark, fontSize: 12, fontWeight: '800' },

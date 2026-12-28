@@ -1,7 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Patient } from '../../lib/patientsStore';
-import { totalDaysInIcu } from '../../lib/patientsStore';
+import { patientLocationLabel, totalDaysInHospital } from '../../lib/patientsStore';
 
 const COLORS = {
   teal: '#087F78',
@@ -28,14 +28,14 @@ export function PatientCard({ patient, onPress }: { patient: Patient; onPress: (
         </View>
         <View style={[styles.statusBadge, recovered && styles.recoveredBadge]}>
           <Text style={[styles.statusText, recovered && styles.recoveredText]}>
-            {recovered ? 'Recovered' : `Bed ${patient.bedNo}`}
+            {recovered ? 'Recovered' : `${patientLocationLabel(patient.location)} • Bed ${patient.bedNo}`}
           </Text>
         </View>
       </View>
 
       <View style={styles.metaRow}>
         <Text style={styles.meta}>{patient.age} yrs • {patient.gender}</Text>
-        <Text style={styles.dayText}>{totalDaysInIcu(patient)} days in ICU</Text>
+        <Text style={styles.dayText}>{totalDaysInHospital(patient)} days in hospital</Text>
       </View>
 
       <Text numberOfLines={1} style={styles.problem}>{patient.currentProblem}</Text>

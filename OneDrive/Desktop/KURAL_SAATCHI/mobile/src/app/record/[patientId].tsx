@@ -341,7 +341,7 @@ export default function RecordSessionScreen() {
             <View style={styles.card}>
               <Text style={styles.deniedTitle}>Microphone permission denied</Text>
               <Text style={styles.stateText}>
-                Kural Satchi needs microphone access to record the counselling session. Please allow microphone access in your device or browser settings and try again.
+                மெய்Care needs microphone access to record the counselling session. Please allow microphone access in your device or browser settings and try again.
               </Text>
               <Pressable
                 accessibilityRole="button"

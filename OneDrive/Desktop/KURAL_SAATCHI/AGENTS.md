@@ -1,4 +1,4 @@
-# Kural Satchi — Core Rules
+# மெய்Care — Core Rules
 
 ## Data Privacy & Retention
 - Audio and transcripts are temporary: deleted right after the report is generated, or after 24 hours.

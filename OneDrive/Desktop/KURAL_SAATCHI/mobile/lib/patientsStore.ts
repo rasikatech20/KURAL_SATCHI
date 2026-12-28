@@ -22,6 +22,22 @@ function databaseErrorMessage(error: unknown): Error {
 
 export type PatientStatus = 'current' | 'recovered';
 
+export type PatientLocation = 'icu' | 'ward' | 'recovery_room';
+
+export const PATIENT_LOCATIONS: {
+  value: PatientLocation;
+  label: string;
+  bedPlaceholder: string;
+}[] = [
+  { value: 'icu', label: 'ICU', bedPlaceholder: 'ICU-04' },
+  { value: 'ward', label: 'Ward', bedPlaceholder: 'W-12' },
+  { value: 'recovery_room', label: 'Recovery room', bedPlaceholder: 'RR-02' },
+];
+
+export function patientLocationLabel(location: PatientLocation): string {
+  return PATIENT_LOCATIONS.find((item) => item.value === location)?.label ?? 'ICU';
+}
+
 export type PatientReport = {
   id: string;
   templateName: string;
@@ -44,6 +60,7 @@ export type Patient = {
   history: string;
   admissionDate: string;
   bedNo: string;
+  location: PatientLocation;
   status: PatientStatus;
   caretakerPinSet: boolean;
   dischargeDate: string | null;
@@ -71,6 +88,7 @@ type PatientRow = {
   history: string;
   admission_date: string;
   bed_no: string;
+  location: PatientLocation;
   status: PatientStatus;
   caretaker_pin_set: boolean;
   discharge_date: string | null;
@@ -94,6 +112,7 @@ function mapPatient(row: PatientRow): Patient {
     history: row.history ?? '',
     admissionDate: row.admission_date,
     bedNo: row.bed_no ?? '',
+    location: row.location ?? 'icu',
     status: row.status,
     caretakerPinSet: row.caretaker_pin_set ?? false,
     dischargeDate: row.discharge_date,
@@ -103,7 +122,7 @@ function mapPatient(row: PatientRow): Patient {
 }
 
 const PATIENT_COLUMNS =
-  'id, patient_code, name, gender, age, height_cm, weight_kg, phone, caretaker_name, caretaker_relation, current_problem, history, admission_date, bed_no, status, caretaker_pin_set, discharge_date, discharge_status, created_at';
+  'id, patient_code, name, gender, age, height_cm, weight_kg, phone, caretaker_name, caretaker_relation, current_problem, history, admission_date, bed_no, location, status, caretaker_pin_set, discharge_date, discharge_status, created_at';
 
 export async function listPatients(status: PatientStatus): Promise<Patient[]> {
   const { data, error } = await supabase
@@ -150,6 +169,7 @@ export async function createPatient(data: CreatePatientInput): Promise<Patient> 
       history: data.history,
       admission_date: data.admissionDate,
       bed_no: data.bedNo,
+      location: data.location,
       status: 'current',
       caretaker_pin_set: data.caretakerPinSet,
       discharge_date: null,
@@ -159,6 +179,23 @@ export async function createPatient(data: CreatePatientInput): Promise<Patient> 
     .single();
 
   if (error) throw databaseErrorMessage(error);
+  return mapPatient(row as PatientRow);
+}
+
+export async function updatePatientLocation(
+  id: string,
+  data: { location: PatientLocation; bedNo: string },
+): Promise<Patient> {
+  const { data: row, error } = await supabase
+    .from('patients')
+    .update({ location: data.location, bed_no: data.bedNo.trim() })
+    .eq('id', id)
+    .eq('status', 'current')
+    .select(PATIENT_COLUMNS)
+    .maybeSingle();
+
+  if (error) throw databaseErrorMessage(error);
+  if (!row) throw new Error('Only current patients can be moved. Please reload this folder.');
   return mapPatient(row as PatientRow);
 }
 
@@ -181,7 +218,7 @@ export async function dischargePatient(
   return row ? mapPatient(row as PatientRow) : null;
 }
 
-export function totalDaysInIcu(patient: Patient): number {
+export function totalDaysInHospital(patient: Patient): number {
   const start = new Date(`${patient.admissionDate}T00:00:00`);
   const endDate = patient.status === 'recovered' && patient.dischargeDate
     ? patient.dischargeDate

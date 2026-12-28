@@ -20,8 +20,12 @@ import {
 import {
   dischargePatient,
   getPatient,
-  totalDaysInIcu,
+  PATIENT_LOCATIONS,
+  patientLocationLabel,
+  totalDaysInHospital,
+  updatePatientLocation,
   type Patient,
+  type PatientLocation,
 } from '../../../lib/patientsStore';
 import { listRecordings, type Recording } from '../../../lib/recordingsStore';
 import { listReports, type ReportSummary } from '../../../lib/reportsStore';
@@ -92,6 +96,11 @@ export default function PatientFolderScreen() {
   const [confirmVisible, setConfirmVisible] = useState(false);
   const [dischargeDate, setDischargeDate] = useState(today());
   const [dischargeStatus, setDischargeStatus] = useState('');
+  const [locationVisible, setLocationVisible] = useState(false);
+  const [newLocation, setNewLocation] = useState<PatientLocation>('icu');
+  const [newBedNo, setNewBedNo] = useState('');
+  const [locationError, setLocationError] = useState('');
+  const [isSavingLocation, setIsSavingLocation] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
   useFocusEffect(useCallback(() => {
@@ -193,6 +202,35 @@ export default function PatientFolderScreen() {
     }
   };
 
+  const openLocationForm = () => {
+    setNewLocation(patient.location);
+    setNewBedNo(patient.bedNo);
+    setLocationError('');
+    setLocationVisible(true);
+  };
+
+  const saveLocation = async () => {
+    if (isSavingLocation) return;
+    if (!newBedNo.trim()) {
+      setLocationError('Bed number is required.');
+      return;
+    }
+    setIsSavingLocation(true);
+    setLocationError('');
+    try {
+      const updated = await updatePatientLocation(patient.id, {
+        location: newLocation,
+        bedNo: newBedNo,
+      });
+      setPatient(updated);
+      setLocationVisible(false);
+    } catch (error) {
+      setLocationError(error instanceof Error ? error.message : 'Could not change the location.');
+    } finally {
+      setIsSavingLocation(false);
+    }
+  };
+
   const openDischargeForm = () => {
     setDischargeDate(today());
     setDischargeStatus('');
@@ -273,12 +311,23 @@ export default function PatientFolderScreen() {
               <Text style={styles.dischargeLabel}>DISCHARGE SUMMARY</Text>
               <Text style={styles.dischargeDate}>Discharged: {patient.dischargeDate}</Text>
               <Text style={styles.dischargeStatusText}>{patient.dischargeStatus}</Text>
-              <Text style={styles.daysText}>{totalDaysInIcu(patient)} total days in ICU</Text>
+              <Text style={styles.daysText}>{totalDaysInHospital(patient)} total days in hospital</Text>
             </View>
           ) : (
             <View style={styles.stayCard}>
-              <Text style={styles.stayText}>Day {totalDaysInIcu(patient)} in ICU</Text>
-              <Text style={styles.bedText}>Bed {patient.bedNo}</Text>
+              <View style={styles.stayInfo}>
+                <Text style={styles.stayText}>Day {totalDaysInHospital(patient)} in hospital</Text>
+                <Text style={styles.bedText}>
+                  {patientLocationLabel(patient.location)} • Bed {patient.bedNo}
+                </Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Change patient location"
+                onPress={openLocationForm}
+                style={({ pressed }) => [styles.changeButton, pressed && styles.pressed]}>
+                <Text style={styles.changeButtonText}>Change</Text>
+              </Pressable>
             </View>
           )}
 
@@ -485,6 +534,57 @@ export default function PatientFolderScreen() {
         </View>
       </ScrollView>
 
+      <Modal visible={locationVisible} animationType="slide" transparent={false} onRequestClose={() => setLocationVisible(false)}>
+        <SafeAreaView style={styles.modalSafeArea}>
+          <View style={styles.modalContent}>
+            <Pressable onPress={() => setLocationVisible(false)} style={styles.modalClose}>
+              <Text style={styles.modalCloseText}>Cancel</Text>
+            </Pressable>
+            <Text style={styles.modalTitle}>Change location</Text>
+            <Text style={styles.modalSubtitle}>Update where the patient is now. This does not discharge the patient.</Text>
+
+            {locationError ? <Text style={styles.modalError}>{locationError}</Text> : null}
+
+            <Text style={styles.fieldLabel}>Patient location</Text>
+            <View style={styles.locationRow}>
+              {PATIENT_LOCATIONS.map((option) => {
+                const selected = newLocation === option.value;
+                return (
+                  <Pressable
+                    key={option.value}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    onPress={() => setNewLocation(option.value)}
+                    style={[styles.locationOption, selected && styles.locationOptionSelected]}>
+                    <Text style={[styles.locationText, selected && styles.locationTextSelected]}>
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <Text style={styles.fieldLabel}>Bed number *</Text>
+            <TextInput
+              value={newBedNo}
+              onChangeText={setNewBedNo}
+              style={styles.textInput}
+              placeholder={PATIENT_LOCATIONS.find((item) => item.value === newLocation)?.bedPlaceholder}
+              placeholderTextColor={COLORS.muted}
+              autoCapitalize="characters"
+            />
+
+            <Pressable
+              accessibilityRole="button"
+              disabled={isSavingLocation}
+              onPress={() => void saveLocation()}
+              style={({ pressed }) => [styles.modalContinue, pressed && styles.pressed]}>
+              <Text style={styles.modalContinueText}>{isSavingLocation ? 'Saving…' : 'Save'}</Text>
+            </Pressable>
+          </View>
+        </SafeAreaView>
+      </Modal>
+
       <Modal visible={dischargeVisible} animationType="slide" transparent={false} onRequestClose={() => setDischargeVisible(false)}>
         <SafeAreaView style={styles.modalSafeArea}>
           <View style={styles.modalContent}>
@@ -650,7 +750,15 @@ const styles = StyleSheet.create({
   recoveredBadge: { backgroundColor: '#EAF8EF' },
   statusText: { color: COLORS.tealDark, fontSize: 12, fontWeight: '800' },
   recoveredText: { color: '#176B46' },
-  stayCard: { backgroundColor: '#EAF5F3', borderRadius: 14, padding: 14, flexDirection: 'row', justifyContent: 'space-between' },
+  stayCard: { backgroundColor: '#EAF5F3', borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  stayInfo: { flex: 1, gap: 4 },
+  changeButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 12, borderWidth: 1, borderColor: COLORS.teal, backgroundColor: COLORS.surface, paddingHorizontal: 14 },
+  changeButtonText: { color: COLORS.teal, fontSize: 14, fontWeight: '800' },
+  locationRow: { flexDirection: 'row', gap: 8 },
+  locationOption: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, backgroundColor: '#FBFDFC' },
+  locationOptionSelected: { borderColor: COLORS.teal, backgroundColor: '#EAF5F3' },
+  locationText: { color: COLORS.muted, fontSize: 14, fontWeight: '700', textAlign: 'center' },
+  locationTextSelected: { color: COLORS.tealDark },
   stayText: { color: COLORS.tealDark, fontSize: 15, fontWeight: '800' },
   bedText: { color: COLORS.text, fontSize: 14, fontWeight: '700' },
   dischargeCard: { backgroundColor: '#EDF8F1', borderRadius: 16, padding: 16 },

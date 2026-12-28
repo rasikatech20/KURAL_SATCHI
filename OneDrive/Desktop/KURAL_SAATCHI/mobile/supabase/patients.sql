@@ -1,4 +1,4 @@
--- Patient records for Kural Satchi
+-- Patient records for மெய்Care
 -- Run this in Supabase Dashboard > SQL Editor.
 
 create table if not exists public.patients (

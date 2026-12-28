@@ -15,7 +15,12 @@ import { Stack, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { createCaretaker } from '../../lib/caretakersStore';
-import { createPatient, type CreatePatientInput } from '../../lib/patientsStore';
+import {
+  createPatient,
+  PATIENT_LOCATIONS,
+  type CreatePatientInput,
+  type PatientLocation,
+} from '../../lib/patientsStore';
 
 const COLORS = {
   background: '#F6FAF9',
@@ -48,6 +53,7 @@ export default function NewPatientScreen() {
   const [currentProblem, setCurrentProblem] = useState('');
   const [history, setHistory] = useState('');
   const [admissionDate, setAdmissionDate] = useState(today());
+  const [location, setLocation] = useState<PatientLocation | ''>('');
   const [bedNo, setBedNo] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -68,6 +74,7 @@ export default function NewPatientScreen() {
     if (!caretakerName.trim()) return 'Caretaker name is required.';
     if (!phone.trim()) return 'Phone number is required.';
     if (!/^\d{7,15}$/.test(phone.trim())) return 'Enter a valid numeric phone number.';
+    if (!location) return 'Patient location is required.';
     if (!bedNo.trim()) return 'Bed number is required.';
     if (heightCm && !/^\d+(\.\d+)?$/.test(heightCm.trim())) return 'Height must be numeric.';
     if (weightKg && !/^\d+(\.\d+)?$/.test(weightKg.trim())) return 'Weight must be numeric.';
@@ -98,6 +105,7 @@ export default function NewPatientScreen() {
       history: history.trim(),
       admissionDate,
       bedNo: bedNo.trim(),
+      location: location as PatientLocation,
       caretakerPinSet: false,
     };
 
@@ -192,8 +200,22 @@ export default function NewPatientScreen() {
               <Text style={styles.fieldLabel}>Admission date</Text>
               <TextInput value={admissionDate} onChangeText={setAdmissionDate} style={styles.input} placeholder="YYYY-MM-DD" placeholderTextColor={COLORS.muted} autoCapitalize="none" />
 
+              <Text style={styles.fieldLabel}>Patient location *</Text>
+              <View style={styles.genderRow}>
+                {PATIENT_LOCATIONS.map((option) => (
+                  <Pressable
+                    key={option.value}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: location === option.value }}
+                    onPress={() => setLocation(option.value)}
+                    style={[styles.genderOption, location === option.value && styles.genderOptionSelected]}>
+                    <Text style={[styles.genderText, styles.locationText, location === option.value && styles.genderTextSelected]}>{option.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+
               <Text style={styles.fieldLabel}>Bed number *</Text>
-              <TextInput value={bedNo} onChangeText={setBedNo} style={styles.input} placeholder="ICU-04" placeholderTextColor={COLORS.muted} autoCapitalize="characters" />
+              <TextInput value={bedNo} onChangeText={setBedNo} style={styles.input} placeholder={PATIENT_LOCATIONS.find((item) => item.value === location)?.bedPlaceholder ?? 'ICU-04'} placeholderTextColor={COLORS.muted} autoCapitalize="characters" />
             </View>
 
             <View style={styles.formCard}>
@@ -245,6 +267,7 @@ const styles = StyleSheet.create({
   genderOption: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, backgroundColor: '#FBFDFC' },
   genderOptionSelected: { borderColor: COLORS.teal, backgroundColor: '#EAF5F3' },
   genderText: { color: COLORS.muted, fontSize: 14, fontWeight: '700' },
+  locationText: { textAlign: 'center' },
   genderTextSelected: { color: COLORS.tealDark },
   metricRow: { flexDirection: 'row', gap: 10 },
   metricField: { flex: 1 },

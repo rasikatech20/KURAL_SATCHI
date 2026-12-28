@@ -183,7 +183,7 @@ export default function TopTemplatesScreen() {
       <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
         <View style={styles.content}>
           <View style={styles.header}>
-            <Text style={styles.eyebrow}>KURAL SATCHI</Text>
+            <Text style={styles.eyebrow}>மெய்Care</Text>
             <Text style={styles.title}>Top Templates</Text>
             <Text style={styles.subtitle}>Discover templates. Tap any template to preview or star it.</Text>
           </View>
@@ -248,7 +248,7 @@ const styles = StyleSheet.create({
   scrollContent: { flexGrow: 1, padding: 20, paddingBottom: 36 },
   content: { width: '100%', maxWidth: 520, alignSelf: 'center', gap: 16 },
   header: { gap: 4 },
-  eyebrow: { color: COLORS.teal, fontSize: 11, fontWeight: '800', letterSpacing: 1.5 },
+  eyebrow: { color: COLORS.teal, fontSize: 14, fontWeight: '800' },
   title: { color: COLORS.text, fontSize: 28, fontWeight: '800' },
   subtitle: { color: COLORS.muted, fontSize: 14, lineHeight: 20 },
   searchWrap: { width: '100%' },
