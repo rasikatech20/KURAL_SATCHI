@@ -26,7 +26,7 @@
 
 ## Problem Statement
 
-In an ICU, doctors explain a patient's condition, risks and treatment to the family by speaking to them. This conversation is often not properly recorded.
+In an ICU, doctors explain a patient's condition, risks and treatment to the family by speaking to them. Usually these conversations are often not properly noted and it becomes tedious to maintain those manually written documents.
 
 | | Who | What goes wrong |
 | :---: | --- | --- |
