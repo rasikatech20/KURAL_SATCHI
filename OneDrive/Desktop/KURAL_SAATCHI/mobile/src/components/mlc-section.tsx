@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 
+import { loadInjuries } from '../../lib/injuriesStore';
 import {
   advanceMlcIntimation,
   formatMlcTime,
@@ -24,15 +26,35 @@ export function MlcSection({
   mlc,
   onChange,
   onEditDetails,
+  onOpenInjuryMap,
 }: {
   mlc: MlcCase;
   onChange: (mlc: MlcCase) => void;
   onEditDetails: () => void;
+  onOpenInjuryMap: () => void;
 }) {
   const [policeStation, setPoliceStation] = useState('');
   const [policeReference, setPoliceReference] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [injurySummary, setInjurySummary] = useState('');
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      void loadInjuries(mlc.id)
+        .then(({ injuries, finalizedAt }) => {
+          if (active) setInjurySummary(` (${injuries.length}${finalizedAt ? ', finalised' : ''})`);
+        })
+        .catch(() => {
+          // The injury map screen shows the error.
+          if (active) setInjurySummary('');
+        });
+      return () => {
+        active = false;
+      };
+    }, [mlc.id]),
+  );
 
   const caseType = MLC_CASE_TYPES.find((item) => item.value === mlc.caseType)?.label;
   const condition = MLC_CONDITIONS.find((item) => item.value === mlc.condition)?.label;
@@ -97,6 +119,12 @@ export function MlcSection({
         onPress={onEditDetails}
         style={({ pressed }) => [styles.outlineButton, pressed && styles.pressed]}>
         <Text style={styles.outlineButtonText}>Complete patient details</Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        onPress={onOpenInjuryMap}
+        style={({ pressed }) => [styles.outlineButton, pressed && styles.pressed]}>
+        <Text style={styles.outlineButtonText}>Injury map{injurySummary}</Text>
       </Pressable>
 
       <Text style={styles.heading}>Police intimation</Text>

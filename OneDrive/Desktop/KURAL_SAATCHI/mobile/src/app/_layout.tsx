@@ -33,6 +33,7 @@ function RootNavigator() {
           <Stack.Screen name="new-patient" />
           <Stack.Screen name="mlc-triage" />
           <Stack.Screen name="mlc-details/[patientId]" />
+          <Stack.Screen name="injury-map/[patientId]" />
           <Stack.Screen name="caretaker/[id]/set-pin" />
           <Stack.Screen name="patient-folder/[id]" />
           <Stack.Screen name="record/[patientId]" />

@@ -337,6 +337,7 @@ export default function PatientFolderScreen() {
             <MlcSection
               mlc={patient.mlc}
               onChange={(mlc) => setPatient((current) => (current ? { ...current, mlc } : current))}
+              onOpenInjuryMap={() => router.push(`/injury-map/${patient.id}` as never)}
               onEditDetails={() => router.push(`/mlc-details/${patient.id}` as never)}
             />
           ) : null}
