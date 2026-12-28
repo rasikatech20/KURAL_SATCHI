@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,7 +12,7 @@ import {
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import type { KeywordPoint } from '../../../lib/api';
+import { finalizeReport, type KeywordPoint } from '../../../lib/api';
 import { getCaretaker, type Caretaker } from '../../../lib/caretakersStore';
 import { getPatient, type Patient } from '../../../lib/patientsStore';
 import { getReport, type Report } from '../../../lib/reportsStore';
@@ -72,6 +74,8 @@ export default function ReportScreen() {
   const [disputeComment, setDisputeComment] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
+  const [isFinalizing, setIsFinalizing] = useState(false);
+  const [finalizeError, setFinalizeError] = useState('');
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('template');
   const [displayMode, setDisplayMode] = useState<DisplayMode>('keywords');
@@ -90,6 +94,7 @@ export default function ReportScreen() {
     }
     setIsLoading(true);
     setErrorMessage('');
+    setFinalizeError('');
     try {
       const loaded = await getReport(resolvedReportId);
       setReport(loaded);
@@ -144,6 +149,34 @@ export default function ReportScreen() {
     }, 120);
     return () => clearTimeout(timer);
   }, [activeTab, highlightedSegmentId]);
+
+  const handleFinalize = async () => {
+    if (!report || isFinalizing) return;
+    setIsFinalizing(true);
+    setFinalizeError('');
+    try {
+      await finalizeReport(report.id, report.contentSha256);
+      router.push(`/report/${report.id}/verify` as never);
+    } catch (error) {
+      setFinalizeError(error instanceof Error ? error.message : 'Could not finalise the report.');
+    } finally {
+      setIsFinalizing(false);
+    }
+  };
+
+  const confirmFinalize = () => {
+    const message = 'You cannot edit this report after it is finalised.';
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.confirm(`Finalise this report? ${message}`)) {
+        void handleFinalize();
+      }
+      return;
+    }
+    Alert.alert('Finalise this report?', message, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Finalise', onPress: () => void handleFinalize() },
+    ]);
+  };
 
   const togglePoint = (key: string) => {
     setExpandedPoints((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -218,9 +251,9 @@ export default function ReportScreen() {
   };
 
   const isVerified = report?.status === 'verified';
+  const isDraft = Boolean(report) && !isVerified && !report?.finalizedAt;
   const sections = report?.content?.sections ?? [];
   const queries = report?.content?.queries ?? [];
-  const otherStatements = report?.content?.other_statements ?? [];
   const templateName = report?.content?.template?.name ?? 'Report';
   const transcriptSegments = report?.transcript?.segments ?? null;
 
@@ -258,12 +291,20 @@ export default function ReportScreen() {
             <View
               style={[
                 styles.statusBanner,
-                isVerified ? styles.verifiedBanner : styles.unverifiedBanner,
+                isVerified
+                  ? styles.verifiedBanner
+                  : isDraft
+                    ? styles.draftBanner
+                    : styles.unverifiedBanner,
               ]}>
               <Text
                 style={[
                   styles.statusBannerTitle,
-                  isVerified ? styles.verifiedText : styles.unverifiedText,
+                  isVerified
+                    ? styles.verifiedText
+                    : isDraft
+                      ? styles.draftText
+                      : styles.unverifiedText,
                 ]}>
                 {isVerified
                   ? `🟢 VERIFIED${
@@ -275,16 +316,24 @@ export default function ReportScreen() {
                           }`
                         : ''
                     }${report.verifiedAt ? ` on ${formatDate(report.verifiedAt)}` : ''}`
-                  : '🔴 UNVERIFIED'}
+                  : isDraft
+                    ? '📝 DRAFT'
+                    : '🔴 UNVERIFIED'}
               </Text>
               <Text
                 style={[
                   styles.statusBannerSubtitle,
-                  isVerified ? styles.verifiedText : styles.unverifiedText,
+                  isVerified
+                    ? styles.verifiedText
+                    : isDraft
+                      ? styles.draftText
+                      : styles.unverifiedText,
                 ]}>
                 {isVerified
                   ? 'This report is locked.'
-                  : 'Caretaker verification pending'}
+                  : isDraft
+                    ? 'Check and edit this report before sending it to the caretaker.'
+                    : 'Finalised. Caretaker verification pending'}
               </Text>
             </View>
 
@@ -297,7 +346,31 @@ export default function ReportScreen() {
               </View>
             ) : null}
 
-            {!isVerified ? (
+            {isDraft ? (
+              <View style={styles.draftActions}>
+                {finalizeError ? <Text style={styles.finalizeError}>{finalizeError}</Text> : null}
+                {transcriptSegments && transcriptSegments.length > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={isFinalizing}
+                    onPress={() => router.push(`/report/${report.id}/edit` as never)}
+                    style={({ pressed }) => [styles.editBtn, pressed && styles.pressed]}>
+                    <Text style={styles.editBtnText}>Edit report</Text>
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isFinalizing}
+                  onPress={confirmFinalize}
+                  style={({ pressed }) => [styles.verifyActionBtn, pressed && styles.pressed]}>
+                  {isFinalizing ? (
+                    <ActivityIndicator color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.verifyActionBtnText}>Finalise & send to caretaker</Text>
+                  )}
+                </Pressable>
+              </View>
+            ) : !isVerified ? (
               <Pressable
                 accessibilityRole="button"
                 onPress={() => router.push(`/report/${report.id}/verify` as never)}
@@ -502,27 +575,12 @@ export default function ReportScreen() {
                   )}
                 </View>
 
-                {otherStatements.length > 0 ? (
+                {report.content?.doctor_note ? (
                   <View style={styles.sectionCard}>
-                    <Text style={styles.sectionHeading}>Other statements by the doctor</Text>
-                    <View style={styles.pointsList}>
-                      {otherStatements.map((stmt, idx) => (
-                        <View key={`${stmt.segment_id}-${idx}`} style={styles.otherStmtCard}>
-                          <Text style={styles.sectionText}>{stmt.text}</Text>
-                          <View style={styles.chipsRow}>
-                            <Pressable
-                              accessibilityRole="button"
-                              onPress={() => jumpToSegment(stmt.segment_id)}
-                              style={({ pressed }) => [styles.chip, pressed && styles.pressed]}>
-                              <Text style={styles.chipText}>{stmt.segment_id}</Text>
-                            </Pressable>
-                            <View style={styles.speakerChip}>
-                              <Text style={styles.speakerChipText}>{stmt.label}</Text>
-                            </View>
-                          </View>
-                        </View>
-                      ))}
-                    </View>
+                    <Text style={styles.sectionHeading}>
+                      Doctor&apos;s note (typed by the doctor)
+                    </Text>
+                    <Text style={styles.sectionText}>{report.content.doctor_note}</Text>
                   </View>
                 ) : null}
 
@@ -655,6 +713,23 @@ const styles = StyleSheet.create({
   },
   statusBannerTitle: { fontSize: 14, fontWeight: '800', letterSpacing: 0.5 },
   statusBannerSubtitle: { fontSize: 13, fontWeight: '600' },
+  draftBanner: {
+    backgroundColor: COLORS.warningBackground,
+    borderColor: COLORS.warningBorder,
+  },
+  draftText: { color: COLORS.warningText },
+  draftActions: { gap: 10 },
+  editBtn: {
+    minHeight: 50,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.teal,
+    backgroundColor: COLORS.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  editBtnText: { color: COLORS.teal, fontSize: 15, fontWeight: '800' },
+  finalizeError: { color: COLORS.error, fontSize: 14, lineHeight: 20 },
   unverifiedText: { color: COLORS.error },
   verifiedText: { color: COLORS.verified },
   disputedBanner: {
@@ -774,14 +849,6 @@ const styles = StyleSheet.create({
   expandedLabel: { fontWeight: '700', fontStyle: 'normal', color: COLORS.chipText },
   fullSentencesList: { gap: 10 },
   fullSentenceRow: { gap: 6 },
-  otherStmtCard: {
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: '#F9FBFA',
-    padding: 12,
-    gap: 6,
-  },
   chipsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 },
   chip: {
     backgroundColor: COLORS.chipBackground,

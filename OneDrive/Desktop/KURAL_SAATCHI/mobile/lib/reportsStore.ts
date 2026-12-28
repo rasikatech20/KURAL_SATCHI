@@ -30,6 +30,9 @@ export type Report = {
   verifiedAt: string | null;
   verifiedBy: string | null;
   disputed: boolean;
+  finalizedAt: string | null;
+  originalContent: ReportContent | null;
+  editedAt: string | null;
   createdAt: string;
 };
 
@@ -62,6 +65,9 @@ type ReportRow = {
   verified_at: string | null;
   verified_by: string | null;
   disputed: boolean | null;
+  finalized_at: string | null;
+  original_content: ReportContent | null;
+  edited_at: string | null;
   created_at: string;
 };
 
@@ -111,6 +117,9 @@ function mapReport(row: ReportRow): Report {
     verifiedAt: row.verified_at ?? null,
     verifiedBy: row.verified_by ?? null,
     disputed: Boolean(row.disputed),
+    finalizedAt: row.finalized_at ?? null,
+    originalContent: row.original_content ?? null,
+    editedAt: row.edited_at ?? null,
     createdAt: row.created_at,
   };
 }
@@ -133,7 +142,7 @@ export async function getReport(id: string): Promise<Report | null> {
   const { data, error } = await supabase
     .from('reports')
     .select(
-      'id, patient_id, doctor_id, template_id, recording_id, transcript_id, report_no, content, content_sha256, transcript, transcript_sha256, audio_sha256, duration_seconds, template_confidence, status, verified_at, verified_by, disputed, created_at',
+      'id, patient_id, doctor_id, template_id, recording_id, transcript_id, report_no, content, content_sha256, transcript, transcript_sha256, audio_sha256, duration_seconds, template_confidence, status, verified_at, verified_by, disputed, finalized_at, original_content, edited_at, created_at',
     )
     .eq('id', id)
     .maybeSingle();
@@ -146,7 +155,7 @@ export async function getReportByRecording(recordingId: string): Promise<Report 
   const { data, error } = await supabase
     .from('reports')
     .select(
-      'id, patient_id, doctor_id, template_id, recording_id, transcript_id, report_no, content, content_sha256, transcript, transcript_sha256, audio_sha256, duration_seconds, template_confidence, status, verified_at, verified_by, disputed, created_at',
+      'id, patient_id, doctor_id, template_id, recording_id, transcript_id, report_no, content, content_sha256, transcript, transcript_sha256, audio_sha256, duration_seconds, template_confidence, status, verified_at, verified_by, disputed, finalized_at, original_content, edited_at, created_at',
     )
     .eq('recording_id', recordingId)
     .maybeSingle();

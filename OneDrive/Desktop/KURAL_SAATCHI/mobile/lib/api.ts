@@ -31,12 +31,6 @@ export type KeywordPoint = {
   full_text: string;
 };
 
-export type OtherStatement = {
-  segment_id: string;
-  label: string;
-  text: string;
-};
-
 export type ReportTranscriptSegment = {
   id: string;
   start: number;
@@ -77,9 +71,14 @@ export type ReportContent = {
   template: { id: string; name: string };
   sections: ReportSection[];
   queries: ReportQuery[];
-  other_statements?: OtherStatement[];
   model: string;
   generated_at: string;
+  doctor_note?: string;
+};
+
+export type ReportPointSelection = {
+  segment_id: string;
+  full: boolean;
 };
 
 export type GenerateReportResponse = {
@@ -101,6 +100,9 @@ export type GenerateReportResponse = {
   verified_at?: string | null;
   verified_by?: string | null;
   disputed?: boolean;
+  finalized_at?: string | null;
+  original_content?: ReportContent | null;
+  edited_at?: string | null;
   created_at: string;
 };
 
@@ -253,5 +255,35 @@ export async function verifyReport(
       action: input.action,
       comment: input.comment?.trim() || undefined,
     }),
+  });
+}
+
+export async function updateReportContent(
+  reportId: string,
+  input: {
+    expectedSha256: string;
+    sections: { index: number; points: ReportPointSelection[] }[];
+    answers: { query_index: number; points: ReportPointSelection[] }[];
+    doctorNote: string;
+  },
+): Promise<GenerateReportResponse> {
+  return apiFetch<GenerateReportResponse>(`/reports/${reportId}/content`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      expected_sha256: input.expectedSha256,
+      sections: input.sections,
+      answers: input.answers,
+      doctor_note: input.doctorNote,
+    }),
+  });
+}
+
+export async function finalizeReport(
+  reportId: string,
+  expectedSha256: string,
+): Promise<GenerateReportResponse> {
+  return apiFetch<GenerateReportResponse>(`/reports/${reportId}/finalize`, {
+    method: 'POST',
+    body: JSON.stringify({ expected_sha256: expectedSha256 }),
   });
 }

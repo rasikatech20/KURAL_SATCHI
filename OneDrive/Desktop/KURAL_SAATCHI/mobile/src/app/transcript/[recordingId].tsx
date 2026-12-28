@@ -304,7 +304,7 @@ export default function TranscriptScreen() {
       const report = await generateReport(resolvedRecordingId, selectedTemplateId);
       setReportSheetOpen(false);
       // Replace transcript screen because the transcript no longer exists after purge.
-      router.replace(`/report/${report.id}/verify` as never);
+      router.replace(`/report/${report.id}` as never);
     } catch (error) {
       setReportError(
         error instanceof Error ? error.message : 'Could not generate report. Please try again.',

@@ -88,6 +88,11 @@ export default function VerifyReportScreen() {
     setErrorMessage('');
     try {
       const loaded = await getReport(resolvedReportId);
+      if (loaded && loaded.status !== 'verified' && !loaded.finalizedAt) {
+        // Drafts must be finalised by the doctor first.
+        router.replace(`/report/${loaded.id}` as never);
+        return;
+      }
       setReport(loaded);
       if (loaded?.patientId) {
         const all = await listCaretakers(loaded.patientId);
@@ -102,7 +107,7 @@ export default function VerifyReportScreen() {
     } finally {
       setLoading(false);
     }
-  }, [resolvedReportId]);
+  }, [resolvedReportId, router]);
 
   useFocusEffect(
     useCallback(() => {
@@ -360,6 +365,15 @@ export default function VerifyReportScreen() {
                           </Text>
                         </View>
                       ))}
+                    </View>
+                  ) : null}
+
+                  {report.content?.doctor_note ? (
+                    <View style={styles.sectionCard}>
+                      <Text style={styles.sectionHeading}>
+                        Doctor&apos;s note (typed by the doctor)
+                      </Text>
+                      <Text style={styles.pointLine}>{report.content.doctor_note}</Text>
                     </View>
                   ) : null}
                 </View>

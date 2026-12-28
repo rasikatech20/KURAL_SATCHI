@@ -58,6 +58,32 @@ class VerifyReportRequest(BaseModel):
     comment: str | None = None
 
 
+class ReportPointSelection(BaseModel):
+    segment_id: str
+    full: bool = False
+
+
+class ReportSectionEdit(BaseModel):
+    index: int
+    points: list[ReportPointSelection]
+
+
+class ReportAnswerEdit(BaseModel):
+    query_index: int
+    points: list[ReportPointSelection]
+
+
+class UpdateReportContentRequest(BaseModel):
+    expected_sha256: str
+    sections: list[ReportSectionEdit]
+    answers: list[ReportAnswerEdit]
+    doctor_note: str | None = None
+
+
+class FinalizeReportRequest(BaseModel):
+    expected_sha256: str
+
+
 def _content_type_from_path(storage_path: str) -> str:
     lower = storage_path.lower().split("?", 1)[0]
     if lower.endswith(".webm"):
@@ -387,6 +413,76 @@ def _log_role_summary(
         f"doctor={counts['doctor']} caretaker={counts['caretaker']} other={counts['other']} | "
         f"confidence={confidence:.2f}"
     )
+
+
+def _compute_content_sha256(content: dict[str, Any]) -> str:
+    canonical_json = json.dumps(content, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+
+
+def _join_exact_text(
+    ids: list[str],
+    line_by_id: dict[str, dict[str, Any]],
+    raw_text_by_id: dict[str, str],
+) -> str:
+    pieces: list[str] = []
+    for sid in ids:
+        piece = line_by_id[sid]["text"]
+        assert piece == raw_text_by_id[sid], "Segment text mismatch"
+        pieces.append(piece)
+    return " ".join(pieces)
+
+
+def _unique_speakers_for_ids(
+    ids: list[str],
+    line_by_id: dict[str, dict[str, Any]],
+) -> list[str]:
+    labels: list[str] = []
+    for sid in ids:
+        lbl = line_by_id[sid]["label"]
+        if lbl not in labels:
+            labels.append(lbl)
+    return labels
+
+
+def _build_section_entry(
+    heading: str,
+    hint: str,
+    verified_points: list[dict[str, Any]],
+    line_by_id: dict[str, dict[str, Any]],
+    raw_text_by_id: dict[str, str],
+) -> dict[str, Any]:
+    verified_points.sort(key=lambda p: line_by_id[p["segment_id"]]["order"])
+    cleaned_ids = [p["segment_id"] for p in verified_points]
+    return {
+        "heading": heading,
+        "hint": hint,
+        "segment_ids": cleaned_ids,
+        "points": verified_points,
+        "text": _join_exact_text(cleaned_ids, line_by_id, raw_text_by_id),
+        "speakers": _unique_speakers_for_ids(cleaned_ids, line_by_id),
+        "discussed": len(cleaned_ids) > 0,
+    }
+
+
+def _build_query_entry(
+    q_ids: list[str],
+    answer_points: list[dict[str, Any]],
+    line_by_id: dict[str, dict[str, Any]],
+    raw_text_by_id: dict[str, str],
+) -> dict[str, Any]:
+    answer_points.sort(key=lambda p: line_by_id[p["segment_id"]]["order"])
+    a_ids = [p["segment_id"] for p in answer_points]
+    return {
+        "question": _join_exact_text(q_ids, line_by_id, raw_text_by_id),
+        "q_ids": q_ids,
+        "asked_by": _unique_speakers_for_ids(q_ids, line_by_id),
+        "answer": _join_exact_text(a_ids, line_by_id, raw_text_by_id),
+        "answer_points": answer_points,
+        "a_ids": a_ids,
+        "answered_by": _unique_speakers_for_ids(a_ids, line_by_id),
+        "unanswered": len(a_ids) == 0,
+    }
 
 
 @app.get("/health")
@@ -741,7 +837,6 @@ def generate_report(
             llm_sections_by_heading[heading] = sec.get("points") or []
 
     used_section_doctor_ids: set[str] = set()
-    used_any_doctor_ids: set[str] = set()
     sections_out: list[dict[str, Any]] = []
     for field in raw_fields:
         heading = field["heading"]
@@ -765,22 +860,11 @@ def generate_report(
             assert verified["full_text"] == raw_text_by_id[sid], "Segment text mismatch"
             verified_points.append(verified)
 
-        verified_points.sort(key=lambda p: line_by_id[p["segment_id"]]["order"])
-        cleaned_ids = [p["segment_id"] for p in verified_points]
-        used_section_doctor_ids.update(cleaned_ids)
-        used_any_doctor_ids.update(cleaned_ids)
-
-        sections_out.append(
-            {
-                "heading": heading,
-                "hint": hint,
-                "segment_ids": cleaned_ids,
-                "points": verified_points,
-                "text": join_exact_text(cleaned_ids),
-                "speakers": unique_speakers_for_ids(cleaned_ids),
-                "discussed": len(cleaned_ids) > 0,
-            }
+        section_entry = _build_section_entry(
+            heading, hint, verified_points, line_by_id, raw_text_by_id
         )
+        used_section_doctor_ids.update(section_entry["segment_ids"])
+        sections_out.append(section_entry)
 
     queries_out: list[dict[str, Any]] = []
     seen_q_signatures: set[tuple[str, ...]] = set()
@@ -813,35 +897,8 @@ def generate_report(
             assert verified["full_text"] == raw_text_by_id[sid], "Segment text mismatch"
             answer_points.append(verified)
 
-        answer_points.sort(key=lambda p: line_by_id[p["segment_id"]]["order"])
-        a_ids = [p["segment_id"] for p in answer_points]
-        used_any_doctor_ids.update(a_ids)
-
         queries_out.append(
-            {
-                "question": join_exact_text(q_ids),
-                "q_ids": q_ids,
-                "asked_by": unique_speakers_for_ids(q_ids),
-                "answer": join_exact_text(a_ids),
-                "answer_points": answer_points,
-                "a_ids": a_ids,
-                "answered_by": unique_speakers_for_ids(a_ids),
-                "unanswered": len(a_ids) == 0,
-            }
-        )
-
-    # Every doctor line not used in any section point or query answer, in transcript order.
-    other_statements: list[dict[str, Any]] = []
-    for ln in doctor_lines:
-        if ln["id"] in used_any_doctor_ids:
-            continue
-        assert ln["text"] == raw_text_by_id[ln["id"]], "Segment text mismatch"
-        other_statements.append(
-            {
-                "segment_id": ln["id"],
-                "label": ln["label"],
-                "text": ln["text"],
-            }
+            _build_query_entry(q_ids, answer_points, line_by_id, raw_text_by_id)
         )
 
     generated_at = datetime.now(timezone.utc).isoformat()
@@ -852,12 +909,10 @@ def generate_report(
         },
         "sections": sections_out,
         "queries": queries_out,
-        "other_statements": other_statements,
         "model": config.GEMINI_MODEL,
         "generated_at": generated_at,
     }
-    canonical_json = json.dumps(content, sort_keys=True, separators=(",", ":"))
-    content_sha256 = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+    content_sha256 = _compute_content_sha256(content)
 
     # Build the complete conversation transcript (doctor, caretaker, and other) stored with the report.
     transcript_segments_out: list[dict[str, Any]] = []
@@ -997,6 +1052,303 @@ def set_caretaker_pin(
     return {"ok": True, "caretaker_id": caretaker_id}
 
 
+def _extract_short_points(content: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """Index saved points that are shorter than their full line, by segment ID."""
+    points: dict[str, dict[str, Any]] = {}
+    if not isinstance(content, dict):
+        return points
+    groups = [
+        sec.get("points") for sec in content.get("sections") or [] if isinstance(sec, dict)
+    ] + [
+        q.get("answer_points") for q in content.get("queries") or [] if isinstance(q, dict)
+    ]
+    for group in groups:
+        for pt in group or []:
+            if not isinstance(pt, dict):
+                continue
+            sid = str(pt.get("segment_id", "")).strip()
+            text = str(pt.get("text", ""))
+            if sid and text and text != pt.get("full_text"):
+                points.setdefault(sid, pt)
+    return points
+
+
+@app.patch("/reports/{report_id}/content")
+def update_report_content(
+    report_id: str,
+    body: UpdateReportContentRequest,
+    doctor_id: str = Depends(get_current_doctor_id),
+) -> Any:
+    rep_res = (
+        supabase.table("reports")
+        .select("*")
+        .eq("id", report_id)
+        .eq("doctor_id", doctor_id)
+        .limit(1)
+        .execute()
+    )
+    rep_rows = rep_res.data or []
+    if not rep_rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Report not found.",
+        )
+    report = rep_rows[0]
+
+    if report.get("finalized_at") is not None or report.get("status") == "verified":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Finalised or verified reports cannot be edited.",
+        )
+
+    if report.get("content_sha256") != body.expected_sha256:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Report has been modified. Please reload and try again.",
+        )
+
+    if body.doctor_note is not None and len(body.doctor_note) > 2000:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Doctor's note must be at most 2000 characters.",
+        )
+
+    transcript = report.get("transcript") or {}
+    segments = transcript.get("segments") or []
+    line_by_id: dict[str, dict[str, Any]] = {}
+    raw_text_by_id: dict[str, str] = {}
+    for idx, seg in enumerate(segments):
+        if not isinstance(seg, dict):
+            continue
+        sid = str(seg.get("id", "")).strip()
+        if not sid:
+            continue
+        text = str(seg.get("text", ""))
+        raw_text_by_id[sid] = text
+        line_by_id[sid] = {
+            "id": sid,
+            "order": idx,
+            "role": str(seg.get("role", "other")),
+            "label": str(seg.get("label", "Speaker")),
+            "text": text,
+        }
+
+    current_content = report.get("content") or {}
+    original_content = report.get("original_content")
+    # Current phrases win; the original keeps phrases the doctor expanded or removed.
+    short_points = {
+        **_extract_short_points(original_content),
+        **_extract_short_points(current_content),
+    }
+
+    current_sections = list(current_content.get("sections") or [])
+    current_queries = list(current_content.get("queries") or [])
+
+    section_edits_by_idx: dict[int, list[ReportPointSelection]] = {}
+    for sec_edit in body.sections:
+        if sec_edit.index < 0 or sec_edit.index >= len(current_sections):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid section index.",
+            )
+        if sec_edit.index in section_edits_by_idx:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Duplicate section index.",
+            )
+        section_edits_by_idx[sec_edit.index] = sec_edit.points
+
+    answer_edits_by_idx: dict[int, list[ReportPointSelection]] = {}
+    for ans_edit in body.answers:
+        if ans_edit.query_index < 0 or ans_edit.query_index >= len(current_queries):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid query index.",
+            )
+        if ans_edit.query_index in answer_edits_by_idx:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Duplicate query index.",
+            )
+        answer_edits_by_idx[ans_edit.query_index] = ans_edit.points
+
+    def _build_point(sid: str, full: bool) -> dict[str, Any]:
+        line = line_by_id.get(sid)
+        if not line or line["role"] != "doctor":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Only doctor lines from the saved transcript are allowed.",
+            )
+        saved = None if full else short_points.get(sid)
+        if saved and saved.get("full_text") == line["text"]:
+            return dict(saved)
+        verified = verify_keyword_phrase(line["text"], "", sid)
+        assert verified["full_text"] == raw_text_by_id[sid], "Segment text mismatch"
+        return verified
+
+    used_section_doctor_ids: set[str] = set()
+    sections_out: list[dict[str, Any]] = []
+    for idx, sec in enumerate(current_sections):
+        if idx in section_edits_by_idx:
+            verified_points: list[dict[str, Any]] = []
+            for pt in section_edits_by_idx[idx]:
+                sid = pt.segment_id.strip()
+                if sid in used_section_doctor_ids:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="A doctor line may appear in only one section.",
+                    )
+                used_section_doctor_ids.add(sid)
+                verified_points.append(_build_point(sid, pt.full))
+            sections_out.append(
+                _build_section_entry(
+                    str(sec.get("heading", "")),
+                    str(sec.get("hint", "")),
+                    verified_points,
+                    line_by_id,
+                    raw_text_by_id,
+                )
+            )
+        else:
+            for sid in sec.get("segment_ids") or []:
+                sid_str = str(sid).strip()
+                if sid_str in used_section_doctor_ids:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="A doctor line may appear in only one section.",
+                    )
+                used_section_doctor_ids.add(sid_str)
+            sections_out.append(sec)
+
+    queries_out: list[dict[str, Any]] = []
+    for idx, q in enumerate(current_queries):
+        if idx in answer_edits_by_idx:
+            seen_ans_ids: set[str] = set()
+            answer_points: list[dict[str, Any]] = []
+            for pt in answer_edits_by_idx[idx]:
+                sid = pt.segment_id.strip()
+                if sid in seen_ans_ids:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Duplicate line in query answer.",
+                    )
+                seen_ans_ids.add(sid)
+                answer_points.append(_build_point(sid, pt.full))
+            q_ids = [str(qid) for qid in (q.get("q_ids") or [])]
+            queries_out.append(
+                _build_query_entry(q_ids, answer_points, line_by_id, raw_text_by_id)
+            )
+        else:
+            queries_out.append(q)
+
+    new_content: dict[str, Any] = {
+        "template": current_content.get("template") or {},
+        "sections": sections_out,
+        "queries": queries_out,
+        "model": current_content.get("model", ""),
+        "generated_at": current_content.get("generated_at", ""),
+    }
+    # Omitted note keeps the saved one; an empty note removes it.
+    note = body.doctor_note
+    if note is None:
+        note = str(current_content.get("doctor_note") or "")
+    note = note.strip()
+    if note:
+        new_content["doctor_note"] = note
+
+    new_sha256 = _compute_content_sha256(new_content)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    update_payload: dict[str, Any] = {
+        "content": new_content,
+        "content_sha256": new_sha256,
+        "edited_at": now_iso,
+    }
+    if original_content is None:
+        update_payload["original_content"] = current_content
+
+    upd_res = (
+        supabase.table("reports")
+        .update(update_payload)
+        .eq("id", report_id)
+        .eq("doctor_id", doctor_id)
+        .is_("finalized_at", "null")
+        .eq("content_sha256", body.expected_sha256)
+        .execute()
+    )
+    upd_rows = upd_res.data or []
+    if not upd_rows:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Report could not be updated. Please reload and try again.",
+        )
+
+    print(f"[report edit] report_id={report_id} doctor_id={doctor_id}")
+    return upd_rows[0]
+
+
+@app.post("/reports/{report_id}/finalize")
+def finalize_report(
+    report_id: str,
+    body: FinalizeReportRequest,
+    doctor_id: str = Depends(get_current_doctor_id),
+) -> Any:
+    rep_res = (
+        supabase.table("reports")
+        .select("*")
+        .eq("id", report_id)
+        .eq("doctor_id", doctor_id)
+        .limit(1)
+        .execute()
+    )
+    rep_rows = rep_res.data or []
+    if not rep_rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Report not found.",
+        )
+    report = rep_rows[0]
+
+    if report.get("finalized_at") is not None:
+        if report.get("content_sha256") == body.expected_sha256:
+            return report
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Report is already finalised with a different version.",
+        )
+
+    if report.get("status") == "verified":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Already verified",
+        )
+
+    if report.get("content_sha256") != body.expected_sha256:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Report has been modified. Please reload and try again.",
+        )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    upd_res = (
+        supabase.table("reports")
+        .update({"finalized_at": now_iso})
+        .eq("id", report_id)
+        .eq("doctor_id", doctor_id)
+        .is_("finalized_at", "null")
+        .eq("content_sha256", body.expected_sha256)
+        .execute()
+    )
+    upd_rows = upd_res.data or []
+    if not upd_rows:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Report could not be finalised. Please reload and try again.",
+        )
+
+    print(f"[report finalize] report_id={report_id} doctor_id={doctor_id}")
+    return upd_rows[0]
+
+
 @app.post("/reports/{report_id}/verify", response_model=None)
 def verify_report(
     report_id: str,
@@ -1024,6 +1376,11 @@ def verify_report(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Already verified",
+        )
+    if report.get("finalized_at") is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Finalise the report first.",
         )
 
     # 2. Load caretaker belonging to the same patient with pin_set = true.
